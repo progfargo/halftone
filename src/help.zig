@@ -15,10 +15,20 @@ const Section = struct {
 
 pub const sections = [_]Section{
     .{ .title = "How it works", .text = &.{
-        "1 · Picture: choose a picture and its width in mm (the height follows its proportion). Set the size of the workpiece: it is the orange frame over the picture. Drag the picture and turn the mouse wheel over it (picture size) to choose the part to engrave; Ctrl + wheel changes the size of the workpiece, keeping its proportion.",
+        "1 · Picture: choose a picture and its width in mm (the height follows its proportion). Set the size of the workpiece: it is the orange frame over the picture. Drag the picture and zoom it to choose the part to engrave (see \"Picture page: zoom and pan\").",
         "2 · Gray tones: brightness, contrast, gamma and invert. The halftone follows these tones: dark parts get large marks, white parts stay plain wood.",
         "3 · Halftone: the pattern and the size of its marks, and the settings of the laser and the CNC. \"Suggested settings\" proposes tones and a pattern size for the chosen part of the picture; they are a starting point.",
         "The \"?\" next to every setting explains it. Save the file for your machine with the buttons at the top.",
+    } },
+    .{ .title = "Picture page: zoom and pan", .text = &.{
+        "The orange frame is the workpiece. Only the part of the picture inside it is engraved; where the picture does not reach, the wood stays plain.",
+        "- Drag with the left mouse button: moves the picture under the frame. This changes the picture's \"Center x\" and \"Center y\".",
+        "- Mouse wheel over the picture: the picture gets larger (wheel forward) or smaller (wheel back) around the pointer; the frame stays. This changes the picture's \"Width (mm)\". A larger picture puts a smaller part of it on the workpiece, with fewer picture pixels per mm (shown under the drawing).",
+        "- Ctrl + wheel (Cmd + wheel on macOS): the frame gets larger or smaller around the pointer, its proportion kept; the picture stays. This changes the workpiece's width and height: if your plywood is already cut to size, type its size again afterwards.",
+        "- \"Fill the workpiece\" makes the picture just cover the frame and centers it.",
+        "- Gray tones and halftone are computed when you let go of the mouse or the wheel stops, so moving and zooming stay smooth.",
+        "- The view stays as it is while you drag and zoom. It is fitted to the window again when the page opens, the window changes size, a value is typed, or a picture is opened.",
+        "- Dragging and zooming work on the Picture page only. Elsewhere the wheel scrolls; over an open window (like this one) it scrolls the window. Esc closes a window or the settings panel.",
     } },
     .{ .title = "Where the files start", .text = &.{
         "- G-code (laser and V-bit): millimeters, X to the right, Y up. X0 Y0 is the bottom left corner of the workpiece frame: set the machine's work zero there before running the file.",
