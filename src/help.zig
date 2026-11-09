@@ -135,6 +135,10 @@ pub fn show() void {
             if (item) lv.lv_obj_set_style_pad_left(l, dp(10), 0);
         }
     }
+    // at the end of the text
+    const note = st.muted(body, "Written with Claude Code.");
+    lv.lv_obj_set_style_pad_top(note, dp(20), 0);
+    lv.lv_obj_set_style_text_align(note, lv.LV_TEXT_ALIGN_CENTER, 0);
 }
 
 /// Closes the window; returns true if it was open.
