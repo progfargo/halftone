@@ -248,6 +248,8 @@ pub fn handleEvent(ev: *const sdl.SDL_Event) !void {
             mouse_x = @intFromFloat(ev.button.x * pixel_density);
             mouse_y = @intFromFloat(ev.button.y * pixel_density);
             mouse_down = ev.type == sdl.SDL_EVENT_MOUSE_BUTTON_DOWN;
+            // Ctrl (Cmd on macOS) + drag moves the workpiece frame, not the picture
+            if (mouse_down) ui.app.ctrl_held = (sdl.SDL_GetModState() & (sdl.SDL_KMOD_CTRL | sdl.SDL_KMOD_GUI)) != 0;
             lv.lv_indev_read(pointer);
         },
         sdl.SDL_EVENT_MOUSE_WHEEL => {

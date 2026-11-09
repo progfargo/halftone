@@ -274,6 +274,24 @@ pub fn run(allocator: std.mem.Allocator, io_: Io) !void {
             try typeInto(control(.width), "200");
             try typeInto(control(.height), "250");
         }
+
+        // Ctrl + drag: the frame moves over the picture, the picture stays on screen
+        {
+            const v1 = ui.views.last_view.?;
+            const size1 = app.workpiece();
+            const pl1 = app.placement();
+            const pic_x = v1.X(pl1.left(size1[0]));
+            const pic_y = v1.Y(pl1.top(size1[1]));
+            app.ctrl_held = true;
+            try dragBy(app.canvas.obj, 60, 30);
+            app.ctrl_held = false;
+            const v2 = ui.views.last_view.?;
+            const pl2 = app.placement();
+            try expect(@abs(pl2.ix - (pl1.ix - 60 / v1.sc)) < 0.11 and @abs(pl2.iy - (pl1.iy + 30 / v1.sc)) < 0.11, "Ctrl + drag moved the frame");
+            try expect(@abs(v2.X(pl2.left(size1[0])) - pic_x) < 1 and @abs(v2.Y(pl2.top(size1[1])) - pic_y) < 1, "the picture stays on screen");
+            try expect(@abs(v2.ox - (v1.ox + 60)) < 1 and @abs(v2.oy - (v1.oy + 30)) < 1, "the frame stays where it was dropped");
+            shot("01_frame_dragged");
+        }
         try tap(control(.fit));
     }
     try tap(ui.refs.tabs[1]);

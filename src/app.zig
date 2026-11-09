@@ -377,7 +377,7 @@ fn updateInfo() !void {
         .picture => {
             const pl = placement();
             _ = st.label(box, st.zfmt("Drag the picture to choose the part to engrave; the frame is the workpiece ({f} × {f} mm). " ++
-                "Mouse wheel: picture size. Ctrl + wheel: workpiece size.", .{ fmt.fixed1(size[0]), fmt.fixed1(size[1]) }));
+                "Drag and wheel: the picture. Ctrl + drag and Ctrl + wheel: the workpiece.", .{ fmt.fixed1(size[0]), fmt.fixed1(size[1]) }));
             _ = st.muted(box, st.zfmt("Picture {d} × {d} px, {f} × {f} mm: {f} px per mm.", .{
                 picture.w, picture.h, fmt.fixed1(pl.iw), fmt.fixed1(pl.ih), fmt.fixed1(@as(f64, @floatFromInt(picture.w)) / pl.iw),
             }));
@@ -571,15 +571,34 @@ const Drag = struct {
     /// the pointer moved since the picture was last drawn
     pending: bool = false,
     last: lv.lv_point_t = .{ .x = 0, .y = 0 },
+    /// Ctrl was held: the frame (workpiece) moves over the picture
+    frame: bool = false,
 };
 pub var drag: Drag = .{};
 
-/// The picture's center while dragging to the pointer at pt
+/// Ctrl (Cmd on macOS) was held when the mouse button went down (main.zig)
+pub var ctrl_held = false;
+
+/// The picture's center (relative to the frame) while dragging to the
+/// pointer at pt. Moving the frame over the picture moves the picture the
+/// other way relative to the frame.
 fn dragCenter(pt: lv.lv_point_t) [2]f64 {
-    const dx = @as(f64, @floatFromInt(pt.x - drag.start.x)) / drag.view.sc;
-    const dy = @as(f64, @floatFromInt(pt.y - drag.start.y)) / drag.view.sc;
+    const s: f64 = if (drag.frame) -1 else 1;
+    const dx = s * @as(f64, @floatFromInt(pt.x - drag.start.x)) / drag.view.sc;
+    const dy = s * @as(f64, @floatFromInt(pt.y - drag.start.y)) / drag.view.sc;
     // whole tenths of a mm, like a typed value
     return .{ fmt.roundHalfUp(10 * (drag.ix + dx)) / 10, fmt.roundHalfUp(10 * (drag.iy - dy)) / 10 };
+}
+
+/// The view while dragging with the picture's center at c: when the frame
+/// is dragged, the view moves with it so the picture stays put on screen.
+fn dragView(c: [2]f64) views.View {
+    var v = drag.view;
+    if (drag.frame) {
+        v.ox += (drag.ix - c[0]) * v.sc;
+        v.oy += (c[1] - drag.iy) * v.sc;
+    }
+    return v;
 }
 
 /// Draws the picture at the pointer's last place (about 60 times a second).
@@ -607,7 +626,7 @@ pub fn drawDragNow() void {
     pl.ix = c[0];
     pl.iy = c[1];
     const size = workpiece();
-    views.drawPicture(gpa, &canvas, drag.view, &picture, size[0], size[1], pl, true) catch return;
+    views.drawPicture(gpa, &canvas, dragView(c), &picture, size[0], size[1], pl, true) catch return;
     canvas.invalidate();
 }
 
@@ -619,7 +638,7 @@ fn onDrag(e: ?*lv.lv_event_t) callconv(.c) void {
             // the part to engrave is chosen on the Picture page only
             if (page != .picture) return;
             const v = views.last_view orelse return;
-            drag = .{ .on = true, .start = pt, .last = pt, .ix = vals.num(.ix), .iy = vals.num(.iy), .view = v };
+            drag = .{ .on = true, .start = pt, .last = pt, .ix = vals.num(.ix), .iy = vals.num(.iy), .view = v, .frame = ctrl_held };
         },
         lv.LV_EVENT_PRESSING => {
             if (!drag.on) return;
@@ -638,6 +657,8 @@ fn onDrag(e: ?*lv.lv_event_t) callconv(.c) void {
             if (c[0] == vals.num(.ix) and c[1] == vals.num(.iy)) return render();
             vals.setNum(.ix, c[0]);
             vals.setNum(.iy, c[1]);
+            // the frame stays where it was dropped
+            if (drag.frame) pic_view = dragView(c);
             compute();
             refresh();
         },
