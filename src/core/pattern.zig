@@ -1,0 +1,423 @@
+//! Step 2: the halftone. The gray tones become marks to engrave, in
+//! millimeters on the workpiece (origin at the top left, y down):
+//!
+//! - dots: round dots on a square grid, turned by the angle; the dot's area
+//!   follows the darkness;
+//! - lines, wavy lines, concentric rings, spiral: lines whose width follows
+//!   the darkness along them.
+//!
+//! A line is a path of points, each with its own width. Where a mark would be
+//! narrower than the smallest size, or is outside the workpiece, the path is
+//! cut. The same geometry is drawn on screen and written to the files.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Gray = @import("tone.zig").Gray;
+
+pub const Kind = enum {
+    dots,
+    lines,
+    wavy,
+    rings,
+    spiral,
+
+    pub fn usesAngle(k: Kind) bool {
+        return k == .dots or k == .lines or k == .wavy;
+    }
+
+    pub fn usesCenter(k: Kind) bool {
+        return k == .rings or k == .spiral;
+    }
+};
+
+pub const Params = struct {
+    kind: Kind = .dots,
+    /// distance between dots, lines, rings or spiral turns (mm)
+    pitch: f64 = 2,
+    /// size of the largest mark (full black) relative to the pitch: the dot
+    /// diameter or the line width
+    fill: f64 = 0.95,
+    /// direction of the grid or the lines (degrees, counterclockwise)
+    angle: f64 = 45,
+    /// wavy lines: height of the wave and its length (mm)
+    wave_amp: f64 = 1,
+    wave_len: f64 = 10,
+    /// rings and spiral: center relative to the middle of the workpiece
+    /// (mm, x to the right, y up)
+    cx: f64 = 0,
+    cy: f64 = 0,
+    /// marks smaller than this (dot diameter, line width; mm) are left out
+    min_size: f64 = 0.2,
+    /// distance between the points along a line before simplifying (mm)
+    step: f64 = 0.25,
+    /// simplification: largest error of position and width (mm)
+    tolerance: f64 = 0.02,
+};
+
+pub const Dot = struct { x: f64, y: f64, r: f64 };
+
+/// A point of a line: position and full width of the mark there (mm)
+pub const Pt = struct { x: f64, y: f64, w: f64 };
+
+pub const Geometry = struct {
+    width: f64,
+    height: f64,
+    dots: std.ArrayList(Dot) = .empty,
+    /// the points of all paths, one after the other
+    pts: std.ArrayList(Pt) = .empty,
+    /// end (exclusive) of each path in `pts`
+    ends: std.ArrayList(usize) = .empty,
+
+    pub fn deinit(g: *Geometry, gpa: Allocator) void {
+        g.dots.deinit(gpa);
+        g.pts.deinit(gpa);
+        g.ends.deinit(gpa);
+        g.* = undefined;
+    }
+
+    pub fn pathCount(g: *const Geometry) usize {
+        return g.ends.items.len;
+    }
+
+    pub fn path(g: *const Geometry, i: usize) []const Pt {
+        const start = if (i == 0) 0 else g.ends.items[i - 1];
+        return g.pts.items[start..g.ends.items[i]];
+    }
+
+    pub const Stats = struct {
+        dots: usize = 0,
+        paths: usize = 0,
+        /// total length of the paths (mm)
+        length: f64 = 0,
+        /// largest mark: dot diameter or line width (mm)
+        max_size: f64 = 0,
+        /// engraved fraction of the workpiece (approximate)
+        coverage: f64 = 0,
+    };
+
+    pub fn stats(g: *const Geometry) Stats {
+        var s: Stats = .{ .dots = g.dots.items.len, .paths = g.pathCount() };
+        var area: f64 = 0;
+        for (g.dots.items) |d| {
+            s.max_size = @max(s.max_size, 2 * d.r);
+            area += std.math.pi * d.r * d.r;
+        }
+        for (0..g.pathCount()) |i| {
+            const p = g.path(i);
+            for (p) |q| s.max_size = @max(s.max_size, q.w);
+            for (1..p.len) |k| {
+                const l = std.math.hypot(p[k].x - p[k - 1].x, p[k].y - p[k - 1].y);
+                s.length += l;
+                area += l * (p[k].w + p[k - 1].w) / 2;
+            }
+        }
+        if (g.width > 0 and g.height > 0) s.coverage = area / (g.width * g.height);
+        return s;
+    }
+};
+
+/// Collects the points of one path at a time; `cut` ends the current path.
+const Builder = struct {
+    gpa: Allocator,
+    g: *Geometry,
+    p: *const Params,
+    start: usize = 0,
+
+    fn add(b: *Builder, q: Pt) !void {
+        try b.g.pts.append(b.gpa, q);
+    }
+
+    /// Point (x, y) with width w: added if it is a mark, otherwise the path ends.
+    fn point(b: *Builder, x: f64, y: f64, w: f64) !void {
+        const inside = x >= 0 and y >= 0 and x <= b.g.width and y <= b.g.height;
+        if (inside and w >= b.p.min_size) {
+            try b.add(.{ .x = x, .y = y, .w = w });
+        } else {
+            try b.cut();
+        }
+    }
+
+    fn cut(b: *Builder) !void {
+        const n = b.g.pts.items.len - b.start;
+        if (n >= 2) {
+            const kept = simplify(b.g.pts.items[b.start..], b.p.tolerance);
+            b.g.pts.shrinkRetainingCapacity(b.start + kept);
+            try b.g.ends.append(b.gpa, b.g.pts.items.len);
+        } else {
+            b.g.pts.shrinkRetainingCapacity(b.start);
+        }
+        b.start = b.g.pts.items.len;
+    }
+};
+
+/// Leaves out points that lie on the straight line (and width ramp) between
+/// their neighbors, within `tol`. Works in place; returns the new length.
+fn simplify(pts: []Pt, tol: f64) usize {
+    if (pts.len <= 2) return pts.len;
+    // the longest run checked at once keeps this linear in the path length
+    const max_run = 64;
+    var out: usize = 1;
+    var anchor: usize = 0;
+    var i: usize = 1;
+    while (i < pts.len - 1) : (i += 1) {
+        // can the anchor go straight to i + 1, skipping anchor+1 .. i?
+        const a = pts[anchor];
+        const e = pts[i + 1];
+        var ok = i + 1 - anchor <= max_run;
+        if (ok) {
+            const dx = e.x - a.x;
+            const dy = e.y - a.y;
+            const l2 = dx * dx + dy * dy;
+            var k = anchor + 1;
+            while (k <= i) : (k += 1) {
+                const q = pts[k];
+                const t = if (l2 > 1e-18) std.math.clamp(((q.x - a.x) * dx + (q.y - a.y) * dy) / l2, 0, 1) else 0;
+                const px = a.x + t * dx - q.x;
+                const py = a.y + t * dy - q.y;
+                const pw = a.w + t * (e.w - a.w) - q.w;
+                if (px * px + py * py > tol * tol or @abs(pw) > tol) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (!ok) {
+            pts[out] = pts[i];
+            out += 1;
+            anchor = i;
+        }
+    }
+    pts[out] = pts[pts.len - 1];
+    return out + 1;
+}
+
+/// Makes the marks for a gray picture laid over the workpiece.
+pub fn generate(gpa: Allocator, gray: *const Gray, params: Params) !Geometry {
+    var p = params;
+    p.pitch = @max(p.pitch, 0.05);
+    p.step = std.math.clamp(p.step, 0.01, p.pitch);
+    p.min_size = @max(p.min_size, 1e-6);
+
+    var g: Geometry = .{ .width = gray.width, .height = gray.height };
+    errdefer g.deinit(gpa);
+    var b: Builder = .{ .gpa = gpa, .g = &g, .p = &p };
+
+    const W = gray.width;
+    const H = gray.height;
+    const mx = W / 2;
+    const my = H / 2;
+    const half_diag = std.math.hypot(W, H) / 2;
+    const ang = p.angle * std.math.pi / 180;
+    // along the lines (y is down, so a positive angle turns counterclockwise)
+    const ux = @cos(ang);
+    const uy = -@sin(ang);
+    // across the lines
+    const nx = -uy;
+    const ny = ux;
+    const max_w = p.pitch * p.fill;
+
+    switch (p.kind) {
+        .dots => {
+            const n: i64 = @intFromFloat(@ceil(half_diag / p.pitch) + 1);
+            var j: i64 = -n;
+            while (j <= n) : (j += 1) {
+                var k: i64 = 0;
+                while (k <= 2 * n) : (k += 1) {
+                    // every other row backwards: shorter moves between rows
+                    const i = if (@mod(j, 2) == 0) k - n else n - k;
+                    const a = @as(f64, @floatFromInt(i)) * p.pitch;
+                    const c = @as(f64, @floatFromInt(j)) * p.pitch;
+                    const x = mx + a * ux + c * nx;
+                    const y = my + a * uy + c * ny;
+                    if (x < 0 or y < 0 or x > W or y > H) continue;
+                    const r = 0.5 * max_w * @sqrt(@max(0, gray.darkness(x, y)));
+                    if (2 * r >= p.min_size) try g.dots.append(gpa, .{ .x = x, .y = y, .r = r });
+                }
+            }
+        },
+        .lines, .wavy => {
+            const amp = if (p.kind == .wavy) p.wave_amp else 0;
+            const wl = @max(p.wave_len, 0.1);
+            const n: i64 = @intFromFloat(@ceil((half_diag + @abs(amp)) / p.pitch) + 1);
+            const steps: usize = @intFromFloat(@ceil(2 * half_diag / p.step));
+            var j: i64 = -n;
+            while (j <= n) : (j += 1) {
+                const c = @as(f64, @floatFromInt(j)) * p.pitch;
+                const back = @mod(j, 2) != 0;
+                for (0..steps + 1) |s| {
+                    const si = if (back) steps - s else s;
+                    const t = -half_diag + @as(f64, @floatFromInt(si)) * p.step;
+                    const off = c + amp * @sin(2 * std.math.pi * t / wl);
+                    const x = mx + t * ux + off * nx;
+                    const y = my + t * uy + off * ny;
+                    try b.point(x, y, max_w * gray.darkness(x, y));
+                }
+                try b.cut();
+            }
+        },
+        .rings => {
+            const cx = mx + p.cx;
+            const cy = my - p.cy;
+            const r_max = farthestCorner(cx, cy, W, H);
+            // the center: a dot
+            const d0 = gray.darkness(cx, cy);
+            if (max_w * d0 >= p.min_size and cx >= 0 and cy >= 0 and cx <= W and cy <= H)
+                try g.dots.append(gpa, .{ .x = cx, .y = cy, .r = 0.5 * max_w * d0 });
+            const n: usize = @intFromFloat(@ceil(r_max / p.pitch));
+            for (1..n + 1) |k| {
+                const r = @as(f64, @floatFromInt(k)) * p.pitch;
+                const m: usize = @intFromFloat(@max(16, @ceil(2 * std.math.pi * r / p.step)));
+                for (0..m + 1) |i| {
+                    const a = 2 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(m));
+                    const x = cx + r * @cos(a);
+                    const y = cy - r * @sin(a);
+                    try b.point(x, y, max_w * gray.darkness(x, y));
+                }
+                try b.cut();
+            }
+        },
+        .spiral => {
+            // Archimedean spiral from the center: r grows by the pitch per turn
+            const cx = mx + p.cx;
+            const cy = my - p.cy;
+            const r_max = farthestCorner(cx, cy, W, H) + p.pitch;
+            const k = p.pitch / (2 * std.math.pi);
+            var th: f64 = 0;
+            while (k * th <= r_max) {
+                const r = k * th;
+                const x = cx + r * @cos(th);
+                const y = cy - r * @sin(th);
+                try b.point(x, y, max_w * gray.darkness(x, y));
+                th += p.step / std.math.hypot(r, k);
+            }
+            try b.cut();
+        },
+    }
+    try b.cut();
+    return g;
+}
+
+fn farthestCorner(cx: f64, cy: f64, W: f64, H: f64) f64 {
+    var r: f64 = 0;
+    for ([_][2]f64{ .{ 0, 0 }, .{ W, 0 }, .{ 0, H }, .{ W, H } }) |c| r = @max(r, std.math.hypot(c[0] - cx, c[1] - cy));
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+
+const testing = std.testing;
+
+fn flatGray(gpa: Allocator, v: f32, w: f64, h: f64) !Gray {
+    const lum = try gpa.alloc(f32, 4);
+    defer gpa.free(lum);
+    @memset(lum, v);
+    return Gray.fromLuminance(gpa, lum, 2, 2, w, h, .{});
+}
+
+test "dots: area follows the darkness" {
+    const gpa = testing.allocator;
+    var gray = try flatGray(gpa, 0.75, 20, 10);
+    defer gray.deinit(gpa);
+    var g = try generate(gpa, &gray, .{ .kind = .dots, .pitch = 2, .fill = 1, .angle = 0 });
+    defer g.deinit(gpa);
+    // grid points at 0, 2, ..., 20 x 0, 2, ..., 10 around the middle
+    try testing.expectEqual(@as(usize, 11 * 5), g.dots.items.len);
+    // darkness 0.25 -> r = 1 * sqrt(0.25) = 0.5; covered area = pi/4 * 0.25
+    for (g.dots.items) |d| try testing.expectApproxEqAbs(@as(f64, 0.5), d.r, 1e-6);
+    try testing.expectEqual(@as(usize, 0), g.pathCount());
+}
+
+test "dots: white leaves nothing, small dots are left out" {
+    const gpa = testing.allocator;
+    var white = try flatGray(gpa, 1, 20, 10);
+    defer white.deinit(gpa);
+    var g = try generate(gpa, &white, .{ .kind = .dots });
+    defer g.deinit(gpa);
+    try testing.expectEqual(@as(usize, 0), g.dots.items.len);
+
+    var light = try flatGray(gpa, 0.99, 20, 10);
+    defer light.deinit(gpa);
+    var g2 = try generate(gpa, &light, .{ .kind = .dots, .pitch = 2, .fill = 1, .min_size = 0.3 });
+    defer g2.deinit(gpa);
+    try testing.expectEqual(@as(usize, 0), g2.dots.items.len); // diameter 0.2 < 0.3
+}
+
+test "lines: width follows the darkness, straight lines keep few points" {
+    const gpa = testing.allocator;
+    var gray = try flatGray(gpa, 0.5, 30, 10);
+    defer gray.deinit(gpa);
+    var g = try generate(gpa, &gray, .{ .kind = .lines, .pitch = 2, .fill = 0.9, .angle = 0 });
+    defer g.deinit(gpa);
+    // horizontal lines at y = 5 +- 2k inside 0..10: y = 1, 3, 5, 7, 9
+    try testing.expectEqual(@as(usize, 5), g.pathCount());
+    for (0..g.pathCount()) |i| {
+        const p = g.path(i);
+        // 121 points every 0.25 mm; simplified in runs of at most 64
+        try testing.expectEqual(@as(usize, 3), p.len);
+        try testing.expectApproxEqAbs(@as(f64, 0.9), p[0].w, 1e-6);
+        try testing.expectApproxEqAbs(@as(f64, 30), @abs(p[2].x - p[0].x), 0.26);
+    }
+    // 5 lines 30 mm long and 0.9 mm wide on 30 x 10 mm
+    try testing.expectApproxEqAbs(@as(f64, 0.45), g.stats().coverage, 0.01);
+}
+
+test "lines are cut where the picture is white" {
+    const gpa = testing.allocator;
+    // left half black, right half white
+    const lum = [_]f32{ 0, 1 };
+    var gray = try Gray.fromLuminance(gpa, &lum, 2, 1, 20, 2, .{});
+    defer gray.deinit(gpa);
+    var g = try generate(gpa, &gray, .{ .kind = .lines, .pitch = 2, .angle = 0 });
+    defer g.deinit(gpa);
+    try testing.expectEqual(@as(usize, 1), g.pathCount());
+    const p = g.path(0);
+    // interpolation runs from the left cell center (5 mm) to the right one (15 mm)
+    const x_end = @max(p[0].x, p[p.len - 1].x);
+    try testing.expect(x_end > 10 and x_end < 15);
+}
+
+test "rings and spiral stay inside the workpiece" {
+    const gpa = testing.allocator;
+    var gray = try flatGray(gpa, 0.2, 40, 30);
+    defer gray.deinit(gpa);
+    inline for (.{ Kind.rings, Kind.spiral, Kind.wavy }) |k| {
+        var g = try generate(gpa, &gray, .{ .kind = k, .pitch = 3 });
+        defer g.deinit(gpa);
+        try testing.expect(g.pathCount() > 0);
+        for (g.pts.items) |q| {
+            try testing.expect(q.x >= 0 and q.x <= 40 and q.y >= 0 and q.y <= 30);
+            try testing.expectApproxEqAbs(@as(f64, 3 * 0.95 * 0.8), q.w, 1e-6);
+        }
+    }
+}
+
+test "spiral turns are one pitch apart" {
+    const gpa = testing.allocator;
+    var gray = try flatGray(gpa, 0, 100, 100);
+    defer gray.deinit(gpa);
+    var g = try generate(gpa, &gray, .{ .kind = .spiral, .pitch = 4, .tolerance = 0 });
+    defer g.deinit(gpa);
+    // every point: radius / pitch - turn angle / 2pi is a whole number
+    try testing.expect(g.pts.items.len > 100);
+    for (g.pts.items) |q| {
+        const r = std.math.hypot(q.x - 50, q.y - 50);
+        if (r < 1) continue;
+        var a = std.math.atan2(-(q.y - 50), q.x - 50);
+        if (a < 0) a += 2 * std.math.pi;
+        const turns = r / 4 - a / (2 * std.math.pi);
+        try testing.expectApproxEqAbs(@round(turns), turns, 1e-6);
+    }
+}
+
+test "simplify keeps corners and width changes" {
+    var pts = [_]Pt{
+        .{ .x = 0, .y = 0, .w = 1 }, .{ .x = 1, .y = 0, .w = 1 }, .{ .x = 2, .y = 0, .w = 1 },
+        .{ .x = 2, .y = 1, .w = 1 }, .{ .x = 2, .y = 2, .w = 2 }, .{ .x = 2, .y = 3, .w = 1 },
+    };
+    const n = simplify(&pts, 0.01);
+    try testing.expectEqual(@as(usize, 5), n);
+    try testing.expectEqual(@as(f64, 2), pts[1].x);
+    try testing.expectEqual(@as(f64, 0), pts[1].y);
+    try testing.expectEqual(@as(f64, 2), pts[3].w);
+}
