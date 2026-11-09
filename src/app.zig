@@ -565,6 +565,15 @@ fn onDragTimer(_: ?*lv.lv_timer_t) callconv(.c) void {
 
 /// Draws a pending drag move now (also for the in-app test).
 pub fn drawDragNow() void {
+    if (wheel_pending and canvas.obj != null) {
+        wheel_pending = false;
+        syncPictureHeight();
+        settings.sync(&vals);
+        updateInfo() catch {};
+        views.cache_margin = false;
+        render();
+        views.cache_margin = true;
+    }
     if (!drag.on or !drag.pending or canvas.obj == null) return;
     drag.pending = false;
     const c = dragCenter(drag.last);
@@ -682,7 +691,61 @@ fn saveInner(kind: FileKind, path: []const u8) !void {
     setStatus("Saved {s}", .{std.fs.path.basename(full)});
 }
 
+// ---------------------------------------------------------------------------
+// Zooming the picture with the mouse wheel
+
+/// When the gray tones and the halftone are computed after zooming (ms,
+/// `nowMs`): only once the wheel has stopped, since each takes a moment.
+var compute_due: ?i64 = null;
+const compute_delay_ms = 300;
+
+fn nowMs() i64 {
+    return std.Io.Clock.awake.now(io).toMilliseconds();
+}
+
+/// The wheel turned by `steps` with the pointer at (x, y) (screen pixels).
+/// On the Picture page over the drawing it zooms the picture (changes its
+/// width), keeping the point under the pointer in place. Returns false
+/// when the wheel is not for the picture.
+pub fn wheel(x: i32, y: i32, steps: f32) bool {
+    if (page != .picture or canvas.obj == null or drag.on or steps == 0) return false;
+    var area: lv.lv_area_t = undefined;
+    lv.lv_obj_get_coords(canvas.obj, &area);
+    if (x < area.x1 or x > area.x2 or y < area.y1 or y > area.y2) return false;
+    const v = views.last_view orelse return false;
+    const size = workpiece();
+    const pl = placement();
+    // 10 % per step; in tenths of a mm like a typed width
+    const f = std.math.pow(f64, 1.1, steps);
+    const iw = std.math.clamp(fmt.roundHalfUp(10 * pl.iw * f) / 10, 1, 100000);
+    const k = iw / pl.iw;
+    // the point under the pointer (workpiece mm) and the picture's center
+    const mx = (@as(f64, @floatFromInt(x - area.x1)) - v.ox) / v.sc;
+    const my = (@as(f64, @floatFromInt(y - area.y1)) - v.oy) / v.sc;
+    const cx = size[0] / 2 + pl.ix;
+    const cy = size[1] / 2 - pl.iy;
+    vals.setNum(.iw, iw);
+    vals.setNum(.ix, fmt.roundHalfUp(10 * (mx + (cx - mx) * k - size[0] / 2)) / 10);
+    vals.setNum(.iy, fmt.roundHalfUp(10 * (size[1] / 2 - (my + (cy - my) * k))) / 10);
+    // drawn by the drag timer: a fast spin is drawn once per frame
+    wheel_pending = true;
+    compute_due = nowMs() + compute_delay_ms;
+    return true;
+}
+
+/// The wheel changed the picture since it was last drawn
+var wheel_pending = false;
+
+/// Computes now what the wheel left for later (for the in-app test).
+pub fn finishPending() void {
+    if (compute_due == null) return;
+    compute_due = null;
+    compute();
+    refresh();
+}
+
 fn onTimer(_: ?*lv.lv_timer_t) callconv(.c) void {
+    if (compute_due) |due| if (nowMs() >= due) finishPending();
     // The drawing area changed size (window, settings panel, information): draw again
     if (view_box != null and canvas.obj != null) {
         const w = lv.lv_obj_get_content_width(view_box);

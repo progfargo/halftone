@@ -117,11 +117,13 @@ const PictureCache = struct {
         const same = pc.src == pic.rgba.ptr and pc.src_w == pic.w and pc.pw == pw and pc.ph == ph;
         if (same and vx0 >= pc.rx and vy0 >= pc.ry and vx1 <= pc.rx + @as(i64, @intCast(pc.rw)) and vy1 <= pc.ry + @as(i64, @intCast(pc.rh))) return;
 
-        // cache that part and one canvas size around it
-        const rx0 = std.math.clamp(-x0 - cw, 0, pw);
-        const ry0 = std.math.clamp(-y0 - ch, 0, ph);
-        const rx1 = std.math.clamp(2 * cw - x0, 0, pw);
-        const ry1 = std.math.clamp(2 * ch - y0, 0, ph);
+        // cache that part and (unless zooming) one canvas size around it
+        const mw = if (cache_margin) cw else 0;
+        const mh = if (cache_margin) ch else 0;
+        const rx0 = std.math.clamp(-x0 - mw, 0, pw);
+        const ry0 = std.math.clamp(-y0 - mh, 0, ph);
+        const rx1 = std.math.clamp(cw + mw - x0, 0, pw);
+        const ry1 = std.math.clamp(ch + mh - y0, 0, ph);
         const rw: usize = @intCast(rx1 - rx0);
         const rh: usize = @intCast(ry1 - ry0);
         try pc.px.resize(gpa, rw * rh);
@@ -150,6 +152,10 @@ const PictureCache = struct {
 };
 
 var picture_cache: PictureCache = .{};
+/// Cache one canvas size around the visible part, for dragging. Off while
+/// the wheel zooms: every step needs a new size, and only the visible part
+/// is resampled then.
+pub var cache_margin = true;
 
 pub fn deinit(gpa: Allocator) void {
     picture_cache.px.deinit(gpa);

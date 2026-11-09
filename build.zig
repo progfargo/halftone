@@ -2,7 +2,17 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{});
+    // ReleaseSafe by default: safety checks stay on, and the drawings (every
+    // pixel of the window) and the halftone are fast enough to drag and zoom
+    // the picture smoothly. Zig picks the code optimization of the whole
+    // program from the root module, so a faster mode for single modules
+    // does not help. -Doptimize=Debug for a debugger.
+    const optimize = b.option(std.builtin.Optimize, "optimize", "Prioritize performance, safety, or binary size (default: ReleaseSafe)") orelse
+        @as(std.builtin.Optimize, switch (b.graph.release_mode) {
+            .off, .any, .safe => .safe,
+            .fast => .fast,
+            .small => .small,
+        });
 
     // SDL3 (allyourcodebase/SDL package)
     const sdl_dep = b.dependency("sdl", .{ .target = target, .optimize = optimize });
@@ -56,21 +66,17 @@ pub fn build(b: *std.Build) void {
     const lvgl_module = lvgl_c.createModule();
     const sdl_module = sdl_dep.module("sdl3");
 
-    // The calculation (no UI). Optimized even in debug builds: the halftone
-    // of a large workpiece has hundreds of thousands of points.
+    // The calculation (no UI)
     const core_module = b.createModule(.{
         .root_source_file = b.path("src/core/core.zig"),
         .target = target,
-        .optimize = if (optimize == .debug) .safe else optimize,
+        .optimize = optimize,
     });
 
-    // The screens are optimized (with safety checks) in debug builds too:
-    // the drawings go through every pixel of the window. main.zig stays a
-    // debug build, so the debug allocator still reports leaks.
     const ui_module = b.createModule(.{
         .root_source_file = b.path("src/ui.zig"),
         .target = target,
-        .optimize = if (optimize == .debug) .safe else optimize,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "lvgl", .module = lvgl_module },
             .{ .name = "sdl3", .module = sdl_module },

@@ -250,7 +250,11 @@ pub fn handleEvent(ev: *const sdl.SDL_Event) !void {
             mouse_down = ev.type == sdl.SDL_EVENT_MOUSE_BUTTON_DOWN;
             lv.lv_indev_read(pointer);
         },
-        sdl.SDL_EVENT_MOUSE_WHEEL => scrollUnderMouse(@intFromFloat(ev.wheel.y * 40 * uiScale())),
+        sdl.SDL_EVENT_MOUSE_WHEEL => {
+            // over the picture: zoom it; elsewhere: scroll
+            if (ui.app.wheel(mouse_x, mouse_y, ev.wheel.y)) return;
+            scrollUnderMouse(@intFromFloat(ev.wheel.y * 40 * uiScale()));
+        },
         sdl.SDL_EVENT_TEXT_INPUT => {
             pushText(std.mem.span(ev.text.text));
             flushKeys();
@@ -279,9 +283,9 @@ pub fn handleEvent(ev: *const sdl.SDL_Event) !void {
 }
 
 pub fn main(init: std.process.Init) !void {
-    // Debug builds check Zig-side memory and report leaks on exit;
-    // release builds use the fast general purpose allocator.
-    const debug = builtin.mode == .debug;
+    // Debug builds and the in-app test check Zig-side memory and report
+    // leaks on exit; otherwise the fast general purpose allocator is used.
+    const debug = builtin.mode == .debug or sdl.SDL_getenv("HALFTONE_TEST") != null;
     var debug_alloc: std.heap.DebugAllocator(.{}) = .init;
     defer if (debug and debug_alloc.deinit() == .leak) std.debug.print("WARNING: memory leak found (see the report above)\n", .{});
     gpa = if (debug) debug_alloc.allocator() else std.heap.smp_allocator;

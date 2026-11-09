@@ -91,6 +91,13 @@ fn timedDrag(dx: i32, dy: i32) !void {
     std.debug.print("test: drag frame {d:.1} ms\n", .{ms / @as(f64, @floatFromInt(n))});
 }
 
+/// Where workpiece point (x, y) mm falls on the picture (0..1 across it)
+fn pictureFraction(x: f64, y: f64) [2]f64 {
+    const pl = app.placement();
+    const size = app.workpiece();
+    return .{ (x - pl.left(size[0])) / pl.iw, (y - pl.top(size[1])) / pl.ih };
+}
+
 fn shot(name: []const u8) void {
     const d = sdl.SDL_getenv("HALFTONE_SHOT") orelse return;
     settle();
@@ -196,6 +203,34 @@ pub fn run(allocator: std.mem.Allocator, io_: Io) !void {
         shot("01_picture_zoomed");
         try tap(control(.fit));
         try expect(app.placement().ix == 0 and app.placement().iw < 600, "Fill the workpiece");
+
+        // the mouse wheel zooms the picture around the pointer
+        var area: lv.lv_area_t = undefined;
+        lv.lv_obj_get_coords(app.canvas.obj, &area);
+        const v = ui.views.last_view.?;
+        const px = area.x1 + @as(i32, @intFromFloat(v.ox + 50 * v.sc)); // 50 mm, 60 mm into the workpiece
+        const py = area.y1 + @as(i32, @intFromFloat(v.oy + 60 * v.sc));
+        const w0 = app.placement().iw;
+        const g1 = app.gray.?.px[app.gray.?.px.len / 2];
+        // the picture point under the pointer, as a fraction of the picture
+        const before = pictureFraction(50, 60);
+        const t0 = Io.Clock.awake.now(io);
+        try expect(app.wheel(px, py, 3), "wheel over the picture");
+        app.drawDragNow();
+        settle();
+        const t1 = Io.Clock.awake.now(io);
+        std.debug.print("test: wheel step {d} ms\n", .{@divTrunc(t0.durationTo(t1).nanoseconds, std.time.ns_per_ms)});
+        try expect(@abs(app.placement().iw - w0 * 1.331) < 0.1, "zoomed in 3 steps");
+        const after = pictureFraction(50, 60);
+        try expect(@abs(after[0] - before[0]) < 0.005 and @abs(after[1] - before[1]) < 0.005, "the point under the pointer stays");
+        try expect(app.gray.?.px[app.gray.?.px.len / 2] == g1, "computed only when the wheel stops");
+        app.finishPending();
+        try expect(app.gray.?.px[app.gray.?.px.len / 2] != g1, "computed after the wheel");
+        shot("01_picture_wheel");
+        try expect(app.wheel(px, py, -3) and @abs(app.placement().iw - w0) < 0.3, "zoomed out again");
+        try expect(!app.wheel(area.x1 - 5, py, 1), "wheel outside the drawing scrolls");
+        app.finishPending();
+        try tap(control(.fit));
     }
     try tap(ui.refs.tabs[1]);
     try expect(app.page == .gray, "Gray tones tab");
