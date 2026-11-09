@@ -234,6 +234,7 @@ pub const Frame = struct {
 };
 
 pub fn show(frame: Frame) void {
+    refitView();
     leave();
     view_box = frame.view;
     info_box = frame.info;
@@ -309,7 +310,7 @@ pub fn render() void {
     lv.lv_obj_center(canvas.obj);
     const size = workpiece();
     const result = switch (page) {
-        .picture => views.drawPicture(gpa, &canvas, views.pictureView(&canvas, size[0], size[1]), &picture, size[0], size[1], placement(), true),
+        .picture => views.drawPicture(gpa, &canvas, pictureView(), &picture, size[0], size[1], placement(), true),
         .gray => if (gray) |*g| views.drawGray(&canvas, views.workpieceView(&canvas, size[0], size[1]), g) else {},
         .halftone => if (geom) |*g| views.drawHalftone(gpa, &canvas, views.workpieceView(&canvas, size[0], size[1]), g) else {},
     };
@@ -317,7 +318,30 @@ pub fn render() void {
     canvas.invalidate();
 }
 
+/// The Picture page's view. It is kept while the picture is dragged or
+/// zoomed, so what is zoomed changes on screen and the rest stays: the wheel
+/// grows the picture under a fixed frame, Ctrl + wheel the frame over a
+/// fixed picture. It is fitted again when the page opens, the drawing area
+/// changes size, a value is typed or a picture is opened.
+var pic_view: ?views.View = null;
+var pic_view_for: [2]i32 = .{ 0, 0 };
+
+fn pictureView() views.View {
+    if (pic_view) |v| if (pic_view_for[0] == canvas.w and pic_view_for[1] == canvas.h) return v;
+    const size = workpiece();
+    const v = views.pictureView(&canvas, size[0], size[1]);
+    pic_view = v;
+    pic_view_for = .{ canvas.w, canvas.h };
+    return v;
+}
+
+/// The Picture page's view is fitted again at the next drawing.
+pub fn refitView() void {
+    pic_view = null;
+}
+
 pub fn setPage(p: Page) void {
+    refitView();
     page = p;
     drag = .{};
     buildSettings();
@@ -353,7 +377,7 @@ fn updateInfo() !void {
         .picture => {
             const pl = placement();
             _ = st.label(box, st.zfmt("Drag the picture to choose the part to engrave; the frame is the workpiece ({f} × {f} mm). " ++
-                "Picture width sets its size.", .{ fmt.fixed1(size[0]), fmt.fixed1(size[1]) }));
+                "Mouse wheel: picture size. Ctrl + wheel: workpiece size.", .{ fmt.fixed1(size[0]), fmt.fixed1(size[1]) }));
             _ = st.muted(box, st.zfmt("Picture {d} × {d} px, {f} × {f} mm: {f} px per mm.", .{
                 picture.w, picture.h, fmt.fixed1(pl.iw), fmt.fixed1(pl.ih), fmt.fixed1(@as(f64, @floatFromInt(picture.w)) / pl.iw),
             }));
@@ -401,6 +425,7 @@ fn updateInfo() !void {
 
 /// Takes a new value from a settings field.
 pub fn changed(id: Id, text: []const u8) void {
+    refitView();
     const f = settings.field(id);
     if (f.kind == .num) {
         const x = settings.clampValue(f, text) orelse {
@@ -523,6 +548,7 @@ pub fn applySuggestion() void {
 
 /// A button of the settings panel.
 pub fn action(id: Id) void {
+    refitView();
     switch (id) {
         .fit => fitPicture(),
         else => return,
@@ -627,6 +653,7 @@ pub fn choosePicture() void {
 
 /// Loads a picture; the settings stay as they are.
 pub fn openPicturePath(path: []const u8) void {
+    refitView();
     var p = Picture.load(gpa, io, path) catch |e| {
         setStatus("Cannot open the picture: {s}", .{switch (e) {
             error.CannotDecode => "not a supported picture",
@@ -705,10 +732,14 @@ fn nowMs() i64 {
 
 /// The wheel turned by `steps` with the pointer at (x, y) (screen pixels).
 /// On the Picture page over the drawing it zooms the picture (changes its
-/// width), keeping the point under the pointer in place. Returns false
-/// when the wheel is not for the picture.
-pub fn wheel(x: i32, y: i32, steps: f32) bool {
+/// width), keeping the point under the pointer in place; with Ctrl
+/// (`workpiece_zoom`) it changes the size of the workpiece instead, keeping
+/// its proportion and the picture point under the pointer at the same place
+/// in the frame. Returns false when the wheel is not for the picture.
+pub fn wheel(x: i32, y: i32, steps: f32, workpiece_zoom: bool) bool {
     if (page != .picture or canvas.obj == null or drag.on or steps == 0) return false;
+    // a window (Help, a help box) or an open list is over the drawing
+    if (lv.lv_obj_get_child_count(lv.lv_layer_top()) > 0) return false;
     var area: lv.lv_area_t = undefined;
     lv.lv_obj_get_coords(canvas.obj, &area);
     if (x < area.x1 or x > area.x2 or y < area.y1 or y > area.y2) return false;
@@ -717,6 +748,12 @@ pub fn wheel(x: i32, y: i32, steps: f32) bool {
     const pl = placement();
     // 10 % per step; in tenths of a mm like a typed width
     const f = std.math.pow(f64, 1.1, steps);
+    if (workpiece_zoom) {
+        zoomWorkpiece(v, size, pl, f, x - area.x1, y - area.y1);
+        wheel_pending = true;
+        compute_due = nowMs() + compute_delay_ms;
+        return true;
+    }
     const iw = std.math.clamp(fmt.roundHalfUp(10 * pl.iw * f) / 10, 1, 100000);
     const k = iw / pl.iw;
     // the point under the pointer (workpiece mm) and the picture's center
@@ -731,6 +768,37 @@ pub fn wheel(x: i32, y: i32, steps: f32) bool {
     wheel_pending = true;
     compute_due = nowMs() + compute_delay_ms;
     return true;
+}
+
+/// Ctrl + wheel: the workpiece grows by about f around the pointer (canvas
+/// pixel px, py); the picture keeps its size and place in mm.
+fn zoomWorkpiece(v: views.View, size: [2]f64, pl: views.Placement, f: f64, px: i32, py: i32) void {
+    const wf = settings.field(.width);
+    const hf = settings.field(.height);
+    // within the size limits of both fields, the proportion kept
+    const lo = @max(wf.min.? / size[0], hf.min.? / size[1]);
+    const hi = @min(wf.max.? / size[0], hf.max.? / size[1]);
+    const W = fmt.roundHalfUp(10 * size[0] * std.math.clamp(f, lo, hi)) / 10;
+    const H = fmt.roundHalfUp(10 * W * size[1] / size[0]) / 10;
+    const k = W / size[0];
+    if (k == 1) return;
+    // the point under the pointer (workpiece mm) keeps its place in the
+    // frame (it moves to k times its distance from the corner); the picture
+    // keeps its place relative to that point
+    const mx = (@as(f64, @floatFromInt(px)) - v.ox) / v.sc;
+    const my = (@as(f64, @floatFromInt(py)) - v.oy) / v.sc;
+    const cx = size[0] / 2 + pl.ix + mx * (k - 1);
+    const cy = size[1] / 2 - pl.iy + my * (k - 1);
+    vals.setNum(.width, W);
+    vals.setNum(.height, H);
+    vals.setNum(.ix, fmt.roundHalfUp(10 * (cx - W / 2)) / 10);
+    vals.setNum(.iy, fmt.roundHalfUp(10 * (H / 2 - cy)) / 10);
+    // the view keeps its scale: the frame grows on screen around the
+    // pointer and the picture stays where it is
+    if (pic_view) |*pv| {
+        pv.ox += mx * v.sc * (1 - k);
+        pv.oy += my * v.sc * (1 - k);
+    }
 }
 
 /// The wheel changed the picture since it was last drawn

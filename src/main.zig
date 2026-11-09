@@ -252,7 +252,9 @@ pub fn handleEvent(ev: *const sdl.SDL_Event) !void {
         },
         sdl.SDL_EVENT_MOUSE_WHEEL => {
             // over the picture: zoom it; elsewhere: scroll
-            if (ui.app.wheel(mouse_x, mouse_y, ev.wheel.y)) return;
+            // Ctrl (Cmd on macOS) + wheel: the workpiece's size
+            const ctrl = (sdl.SDL_GetModState() & (sdl.SDL_KMOD_CTRL | sdl.SDL_KMOD_GUI)) != 0;
+            if (ui.app.wheel(mouse_x, mouse_y, ev.wheel.y, ctrl)) return;
             scrollUnderMouse(@intFromFloat(ev.wheel.y * 40 * uiScale()));
         },
         sdl.SDL_EVENT_TEXT_INPUT => {

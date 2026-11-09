@@ -183,7 +183,9 @@ pub fn writeLaserGcode(w: ?*Writer, g: *const Geometry, l: Laser) !Estimate {
     , .{ num(g.width), num(g.height), num(beam), num(s), num(l.feed) });
     var first = true;
 
-    // Dots: circles from the edge inward, one beam width apart
+    // Dots: circles from the edge inward, one beam width apart, down to
+    // one that covers the middle (a circle of radius beam/4 burns a full
+    // disc), so no unburned hole is left in the middle of a dot
     for (g.dots.items) |d| {
         var rr = @max(d.r - beam / 2, beam / 4);
         while (true) {
@@ -196,8 +198,9 @@ pub fn writeLaserGcode(w: ?*Writer, g: *const Geometry, l: Laser) !Estimate {
             const circ = 2 * std.math.pi * rr;
             m.est.seconds += circ / l.feed * 60;
             m.est.length += circ;
-            rr -= beam;
-            if (rr < beam / 4) break;
+            // the inner edge of this circle reached the middle
+            if (rr - beam / 2 <= 1e-9) break;
+            rr = @max(rr - beam, beam / 4);
         }
     }
 
@@ -366,7 +369,9 @@ test "laser: concentric circles for a dot, passes for a line" {
     // dot r 0.5: circles of radius 0.4 and 0.2 (Y is flipped: 10 - 2 = 8)
     try testing.expect(std.mem.indexOf(u8, s, "G0 X5.400 Y8.000\nG2 X5.400 Y8.000 I-0.400 J0 S500.000 F600.000\n") != null);
     try testing.expect(std.mem.indexOf(u8, s, "G0 X5.200 Y8.000\nG2 X5.200 Y8.000 I-0.200 J0\n") != null);
-    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, s, "G2 "));
+    // the circle of radius 0.2 leaves a hole of 0.1: one more circle (beam/4) burns the middle
+    try testing.expect(std.mem.indexOf(u8, s, "G0 X5.050 Y8.000\nG2 X5.050 Y8.000 I-0.050 J0\n") != null);
+    try testing.expectEqual(@as(usize, 3), std.mem.count(u8, s, "G2 "));
     // line up to 0.7 wide: center pass all along, side passes (+-0.2) where w >= 0.4
     try testing.expect(std.mem.indexOf(u8, s, "G0 X2.000 Y4.000\nG1 X12.000 Y4.000 F600.000\nG1 X18.000 Y4.000 F600.000\n") != null);
     // w reaches 0.4 at x = 12 + 6 * 0.2 / 0.5 = 14.4; pass +0.2 (y 6.2 -> Y 3.8) runs backward,
@@ -374,7 +379,7 @@ test "laser: concentric circles for a dot, passes for a line" {
     try testing.expect(std.mem.indexOf(u8, s, "G0 X18.000 Y3.800\nG1 X14.400 Y3.800 F600.000\n") != null);
     try testing.expect(std.mem.indexOf(u8, s, "G0 X14.400 Y4.200\nG1 X18.000 Y4.200 F600.000\n") != null);
     try testing.expect(std.mem.endsWith(u8, s, "M5\nG0 X0 Y0\nM2\n"));
-    try testing.expectApproxEqAbs(@as(f64, 2 * std.math.pi * 0.6 + 16 + 2 * 3.6), est.length, 1e-6);
+    try testing.expectApproxEqAbs(@as(f64, 2 * std.math.pi * 0.65 + 16 + 2 * 3.6), est.length, 1e-6);
 }
 
 test "V-bit: depth follows the width" {

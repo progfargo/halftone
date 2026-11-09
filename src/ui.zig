@@ -15,6 +15,7 @@ const dp = st.dp;
 pub const app = @import("app.zig");
 pub const settings = @import("settings.zig");
 pub const views = @import("views.zig");
+pub const help = @import("help.zig");
 pub const core = @import("core");
 pub const Page = app.Page;
 
@@ -29,6 +30,7 @@ var settings_panel: ?*lv.lv_obj_t = null;
 pub const Refs = struct {
     tabs: [3]?*lv.lv_obj_t = @splat(null),
     suggest_btn: ?*lv.lv_obj_t = null,
+    help_btn: ?*lv.lv_obj_t = null,
     settings_btn: ?*lv.lv_obj_t = null,
     save_btns: [3]?*lv.lv_obj_t = @splat(null),
 };
@@ -46,6 +48,9 @@ pub fn deinit() void {
     app.leave();
     app.deinit();
     // Delete widgets before the fonts they use
+    // the help window and the boxes live on the top layer
+    help.box = null;
+    settings.help_box = null;
     lv.lv_obj_clean(lv.lv_layer_top());
     lv.lv_obj_clean(lv.lv_screen_active());
     st.destroyFonts();
@@ -56,6 +61,9 @@ pub fn deinit() void {
 pub fn setScale(ui_scale: f32) !void {
     if (@abs(ui_scale - st.scale) < 0.01) return;
     app.leave();
+    // the help window and the boxes live on the top layer
+    help.box = null;
+    settings.help_box = null;
     lv.lv_obj_clean(lv.lv_layer_top());
     lv.lv_obj_clean(lv.lv_screen_active());
     st.destroyFonts();
@@ -77,6 +85,7 @@ pub fn requestQuit() void {
 
 /// Esc: closes the settings panel. Returns true if it did something.
 pub fn back() bool {
+    if (help.close()) return true;
     if (settings.closeHelp()) return true;
     if (settings_open) {
         toggleSettings();
@@ -182,6 +191,10 @@ fn onSave(e: ?*lv.lv_event_t) callconv(.c) void {
     app.chooseSave(@enumFromInt(@intFromPtr(lv.lv_event_get_user_data(e)) - 1));
 }
 
+fn onHelp(_: ?*lv.lv_event_t) callconv(.c) void {
+    help.show();
+}
+
 fn onSuggest(_: ?*lv.lv_event_t) callconv(.c) void {
     app.showSuggestion();
 }
@@ -221,6 +234,7 @@ fn showPage() void {
     lv.lv_obj_set_width(status, 1);
     lv.lv_obj_set_flex_grow(status, 1);
     lv.lv_obj_set_style_text_align(status, lv.LV_TEXT_ALIGN_RIGHT, 0);
+    refs.help_btn = st.outlineButton(bar, "\u{F059}  Help", onHelp, null);
     refs.settings_btn = st.outlineButton(bar, lv.LV_SYMBOL_SETTINGS ++ "  Settings", onToggleSettings, null);
 
     const view = st.card(main_area);

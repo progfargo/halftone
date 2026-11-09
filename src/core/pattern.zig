@@ -128,8 +128,10 @@ const Builder = struct {
     }
 
     /// Point (x, y) with width w: added if it is a mark, otherwise the path ends.
-    fn point(b: *Builder, x: f64, y: f64, w: f64) !void {
+    fn point(b: *Builder, x: f64, y: f64, w0: f64) !void {
         const inside = x >= 0 and y >= 0 and x <= b.g.width and y <= b.g.height;
+        // near the edge the mark is narrowed so it stays on the workpiece
+        const w = @min(w0, 2 * edgeDistance(x, y, b.g.width, b.g.height));
         if (inside and w >= b.p.min_size) {
             try b.add(.{ .x = x, .y = y, .w = w });
         } else {
@@ -230,7 +232,8 @@ pub fn generate(gpa: Allocator, gray: *const Gray, params: Params) !Geometry {
                     const x = mx + a * ux + c * nx;
                     const y = my + a * uy + c * ny;
                     if (x < 0 or y < 0 or x > W or y > H) continue;
-                    const r = 0.5 * max_w * @sqrt(@max(0, gray.darkness(x, y)));
+                    // no larger than the distance to the edge: the dot stays on the workpiece
+                    const r = @min(0.5 * max_w * @sqrt(@max(0, gray.darkness(x, y))), edgeDistance(x, y, W, H));
                     if (2 * r >= p.min_size) try g.dots.append(gpa, .{ .x = x, .y = y, .r = r });
                 }
             }
@@ -260,9 +263,9 @@ pub fn generate(gpa: Allocator, gray: *const Gray, params: Params) !Geometry {
             const cy = my - p.cy;
             const r_max = farthestCorner(cx, cy, W, H);
             // the center: a dot
-            const d0 = gray.darkness(cx, cy);
-            if (max_w * d0 >= p.min_size and cx >= 0 and cy >= 0 and cx <= W and cy <= H)
-                try g.dots.append(gpa, .{ .x = cx, .y = cy, .r = 0.5 * max_w * d0 });
+            const d0 = @min(max_w * gray.darkness(cx, cy), 2 * edgeDistance(cx, cy, W, H));
+            if (d0 >= p.min_size and cx >= 0 and cy >= 0 and cx <= W and cy <= H)
+                try g.dots.append(gpa, .{ .x = cx, .y = cy, .r = d0 / 2 });
             const n: usize = @intFromFloat(@ceil(r_max / p.pitch));
             for (1..n + 1) |k| {
                 const r = @as(f64, @floatFromInt(k)) * p.pitch;
@@ -297,6 +300,11 @@ pub fn generate(gpa: Allocator, gray: *const Gray, params: Params) !Geometry {
     return g;
 }
 
+/// Distance from (x, y) to the nearest edge of the workpiece
+fn edgeDistance(x: f64, y: f64, W: f64, H: f64) f64 {
+    return @max(0, @min(@min(x, W - x), @min(y, H - y)));
+}
+
 fn farthestCorner(cx: f64, cy: f64, W: f64, H: f64) f64 {
     var r: f64 = 0;
     for ([_][2]f64{ .{ 0, 0 }, .{ W, 0 }, .{ 0, H }, .{ W, H } }) |c| r = @max(r, std.math.hypot(c[0] - cx, c[1] - cy));
@@ -321,8 +329,9 @@ test "dots: area follows the darkness" {
     defer gray.deinit(gpa);
     var g = try generate(gpa, &gray, .{ .kind = .dots, .pitch = 2, .fill = 1, .angle = 0 });
     defer g.deinit(gpa);
-    // grid points at 0, 2, ..., 20 x 0, 2, ..., 10 around the middle
-    try testing.expectEqual(@as(usize, 11 * 5), g.dots.items.len);
+    // grid points at x 0, 2, ..., 20 and y 1, 3, ..., 9; the dots on the left and
+    // right edge would reach off the workpiece and shrink to nothing
+    try testing.expectEqual(@as(usize, 9 * 5), g.dots.items.len);
     // darkness 0.25 -> r = 1 * sqrt(0.25) = 0.5; covered area = pi/4 * 0.25
     for (g.dots.items) |d| try testing.expectApproxEqAbs(@as(f64, 0.5), d.r, 1e-6);
     try testing.expectEqual(@as(usize, 0), g.pathCount());
@@ -353,10 +362,15 @@ test "lines: width follows the darkness, straight lines keep few points" {
     try testing.expectEqual(@as(usize, 5), g.pathCount());
     for (0..g.pathCount()) |i| {
         const p = g.path(i);
-        // 121 points every 0.25 mm; simplified in runs of at most 64
-        try testing.expectEqual(@as(usize, 3), p.len);
-        try testing.expectApproxEqAbs(@as(f64, 0.9), p[0].w, 1e-6);
-        try testing.expectApproxEqAbs(@as(f64, 30), @abs(p[2].x - p[0].x), 0.26);
+        // 121 points every 0.25 mm, simplified (runs of at most 64); the ends
+        // narrow within 0.45 mm of the edge so the line stays on the workpiece
+        try testing.expect(p.len <= 8);
+        // a mark narrower than the smallest (0.2) is left out: the ends stop 0.25 mm from the edge
+        try testing.expectApproxEqAbs(@as(f64, 29.5), @abs(p[p.len - 1].x - p[0].x), 0.01);
+        for (p) |q| {
+            try testing.expect(q.w / 2 <= edgeDistance(q.x, q.y, 30, 10) + 1e-9);
+            if (q.x > 1 and q.x < 29) try testing.expectApproxEqAbs(@as(f64, 0.9), q.w, 1e-6);
+        }
     }
     // 5 lines 30 mm long and 0.9 mm wide on 30 x 10 mm
     try testing.expectApproxEqAbs(@as(f64, 0.45), g.stats().coverage, 0.01);
@@ -385,10 +399,14 @@ test "rings and spiral stay inside the workpiece" {
         var g = try generate(gpa, &gray, .{ .kind = k, .pitch = 3 });
         defer g.deinit(gpa);
         try testing.expect(g.pathCount() > 0);
+        var full: usize = 0;
         for (g.pts.items) |q| {
-            try testing.expect(q.x >= 0 and q.x <= 40 and q.y >= 0 and q.y <= 30);
-            try testing.expectApproxEqAbs(@as(f64, 3 * 0.95 * 0.8), q.w, 1e-6);
+            // the whole mark, not only its middle, stays on the workpiece
+            try testing.expect(q.w / 2 <= edgeDistance(q.x, q.y, 40, 30) + 1e-9);
+            try testing.expect(q.w <= 3 * 0.95 * 0.8 + 1e-6);
+            if (@abs(q.w - 3 * 0.95 * 0.8) < 1e-6) full += 1;
         }
+        try testing.expect(full > g.pts.items.len / 2);
     }
 }
 

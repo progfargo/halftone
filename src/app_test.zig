@@ -215,7 +215,7 @@ pub fn run(allocator: std.mem.Allocator, io_: Io) !void {
         // the picture point under the pointer, as a fraction of the picture
         const before = pictureFraction(50, 60);
         const t0 = Io.Clock.awake.now(io);
-        try expect(app.wheel(px, py, 3), "wheel over the picture");
+        try expect(app.wheel(px, py, 3, false), "wheel over the picture");
         app.drawDragNow();
         settle();
         const t1 = Io.Clock.awake.now(io);
@@ -227,9 +227,53 @@ pub fn run(allocator: std.mem.Allocator, io_: Io) !void {
         app.finishPending();
         try expect(app.gray.?.px[app.gray.?.px.len / 2] != g1, "computed after the wheel");
         shot("01_picture_wheel");
-        try expect(app.wheel(px, py, -3) and @abs(app.placement().iw - w0) < 0.3, "zoomed out again");
-        try expect(!app.wheel(area.x1 - 5, py, 1), "wheel outside the drawing scrolls");
+        try expect(app.wheel(px, py, -3, false) and @abs(app.placement().iw - w0) < 0.3, "zoomed out again");
+        try expect(!app.wheel(area.x1 - 5, py, 1, false), "wheel outside the drawing scrolls");
+        ui.help.show();
+        try expect(!app.wheel(px, py, 1, false), "wheel over the Help window scrolls it");
+        _ = ui.help.close();
+        settle();
         app.finishPending();
+
+        // Ctrl + wheel: the workpiece grows, its proportion kept; the picture
+        // point under the pointer stays at the same place in the frame
+        {
+            const size0 = app.workpiece();
+            const v1 = ui.views.last_view.?;
+            const qx = area.x1 + @as(i32, @intFromFloat(v1.ox + 50 * v1.sc));
+            const qy = area.y1 + @as(i32, @intFromFloat(v1.oy + 60 * v1.sc));
+            const pic_pt = pictureFraction(50, 60);
+            const iw0 = app.placement().iw;
+            // the picture's place on screen before
+            const pl0 = app.placement();
+            const pic_x0 = v1.X(pl0.left(size0[0]));
+            const pic_y0 = v1.Y(pl0.top(size0[1]));
+            try expect(app.wheel(qx, qy, 2, true), "Ctrl + wheel over the picture");
+            app.drawDragNow();
+            {
+                // on screen: the picture stays, the frame grows
+                const v2 = ui.views.last_view.?;
+                const s1 = app.workpiece();
+                const pl1 = app.placement();
+                try expect(v2.sc == v1.sc, "same scale: the picture keeps its size on screen");
+                try expect(@abs(v2.X(pl1.left(s1[0])) - pic_x0) < 1 and @abs(v2.Y(pl1.top(s1[1])) - pic_y0) < 1, "the picture stays in place on screen");
+                try expect(@abs(s1[0] * v2.sc - size0[0] * v1.sc * 1.21) < 2, "the frame grew on screen");
+            }
+            const size1 = app.workpiece();
+            try expect(@abs(size1[0] - size0[0] * 1.21) < 0.1 and @abs(size1[1] / size1[0] - size0[1] / size0[0]) < 0.001, "workpiece grew, proportion kept");
+            try expect(app.placement().iw == iw0, "picture size kept");
+            const k = size1[0] / size0[0];
+            const moved = pictureFraction(50 * k, 60 * k);
+            try expect(@abs(moved[0] - pic_pt[0]) < 0.003 and @abs(moved[1] - pic_pt[1]) < 0.003, "the picture point under the pointer stays in place in the frame");
+            app.finishPending();
+            try expect(app.gray.?.width == size1[0] and app.geom.?.height == size1[1], "computed for the new size");
+            shot("01_workpiece_wheel");
+            try expect(app.wheel(qx, qy, -2, true), "Ctrl + wheel back");
+            app.finishPending();
+            try expect(@abs(app.workpiece()[0] - size0[0]) < 0.3, "workpiece size back");
+            try typeInto(control(.width), "200");
+            try typeInto(control(.height), "250");
+        }
         try tap(control(.fit));
     }
     try tap(ui.refs.tabs[1]);
@@ -369,6 +413,20 @@ pub fn run(allocator: std.mem.Allocator, io_: Io) !void {
         shot("12_spiral_suggested");
         try choose(control(.kind), 0);
     }
+
+    // --- The Help window ---
+    try tap(ui.refs.help_btn);
+    try expect(ui.help.box != null, "Help opened");
+    shot("13_help_window");
+    lv.lv_obj_update_layout(lv.lv_layer_top());
+    try expect(lv.lv_obj_get_scroll_bottom(ui.help.body_obj) > 0, "Help text scrolls");
+    lv.lv_obj_scroll_to_y(ui.help.body_obj, 100000, false);
+    shot("13_help_window_end");
+    try expect(ui.back() and ui.help.box == null, "Esc closes Help");
+    settle();
+    try tap(ui.refs.help_btn);
+    try expect(ui.help.close() and ui.help.box == null, "Help closed");
+    settle();
 
     // --- Help of a setting ---
     try tap(ui.settings.help_icons.get(.pitch));
