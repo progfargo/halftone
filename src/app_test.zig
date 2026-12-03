@@ -5,6 +5,10 @@
 //!   [HALFTONE_SHOT=<dir>] ./zig-out/bin/halftone
 //!
 //! Prints "test: ok" at the end. HALFTONE_SHOT saves screenshots (BMP).
+//!
+//! HALFTONE_SAMPLES=<dir> instead saves the README pictures (BMP): the
+//! Halftone page, and the halftone of the sample picture for every pattern
+//! with its suggested settings.
 
 const std = @import("std");
 const Io = std.Io;
@@ -108,6 +112,46 @@ fn shot(name: []const u8) void {
     _ = sdl.SDL_SaveBMP(surf, path.ptr);
 }
 
+/// Saves the window, or only the part under `obj`, as a BMP in `dir_`.
+fn saveBmp(dir_: []const u8, name: []const u8, obj: ?*lv.lv_obj_t) !void {
+    settle();
+    var x: i32 = 0;
+    var y: i32 = 0;
+    var w: i32 = main.frame_w;
+    var h: i32 = main.frame_h;
+    if (obj) |o| {
+        var area: lv.lv_area_t = undefined;
+        lv.lv_obj_get_coords(o, &area);
+        x = @max(0, area.x1);
+        y = @max(0, area.y1);
+        w = @min(main.frame_w, area.x2 + 1) - x;
+        h = @min(main.frame_h, area.y2 + 1) - y;
+    }
+    var buf: [512]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&buf, "{s}/{s}.bmp", .{ dir_, name }, 0);
+    const start: usize = @intCast(y * main.frame_w + x);
+    const surf = sdl.SDL_CreateSurfaceFrom(w, h, sdl.SDL_PIXELFORMAT_XRGB8888, @ptrCast(main.frame[start..].ptr), main.frame_w * 4) orelse return error.TestSurface;
+    defer sdl.SDL_DestroySurface(surf);
+    if (!sdl.SDL_SaveBMP(surf, path.ptr)) return error.TestSaveBmp;
+}
+
+/// The README pictures: the Halftone page and every pattern on the sample
+/// picture with its suggested settings.
+fn samples(out: []const u8) !void {
+    try tap(ui.refs.tabs[2]);
+    try expect(app.page == .halftone, "Halftone tab");
+    for (std.enums.values(core.pattern.Kind), 0..) |k, i| {
+        try choose(control(.kind), @intCast(i));
+        try tap(ui.refs.suggest_btn);
+        if (app.refs_apply != null) try tap(app.refs_apply) else _ = ui.back();
+        try expect(ui.settings.help_box == null and app.patternParams().kind == k, "suggested settings applied");
+        if (k == .dots) try saveBmp(out, "halftone_page", null);
+        var name: [32]u8 = undefined;
+        try saveBmp(out, try std.fmt.bufPrint(&name, "sample_{s}", .{@tagName(k)}), app.canvas.obj);
+        std.debug.print("test: sample {s}\n", .{@tagName(k)});
+    }
+}
+
 fn expect(ok: bool, comptime what: []const u8) !void {
     if (!ok) {
         std.debug.print("test: FAILED: {s}\n", .{what});
@@ -168,6 +212,11 @@ pub fn run(allocator: std.mem.Allocator, io_: Io) !void {
     try cwd.createDirPath(io, dir);
 
     settle();
+    if (sdl.SDL_getenv("HALFTONE_SAMPLES")) |d| {
+        try samples(std.mem.span(d));
+        std.debug.print("test: ok\n", .{});
+        return;
+    }
     try expect(app.page == .picture, "opens on the picture");
     try expect(control(.iw) != null and control(.width) != null and control(.kind) == null, "Picture page: picture and workpiece settings only");
     try expect(app.geom != null and geom().dots.items.len > 1000, "sample picture has dots");

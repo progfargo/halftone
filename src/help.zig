@@ -20,6 +20,16 @@ pub const sections = [_]Section{
         "3 · Halftone: the pattern and the size of its marks, and the settings of the laser and the CNC. \"Suggested settings\" proposes tones and a pattern size for the chosen part of the picture; they are a starting point.",
         "The \"?\" next to every setting explains it. Save the file for your machine with the buttons at the top.",
     } },
+    .{ .title = "Halftone patterns", .text = &.{
+        "- Dots: round dots on a square grid; a dot's area follows the darkness. The classic halftone; with a V-bit every dot is one plunge.",
+        "- Lines: straight parallel lines at the chosen angle; a line's width follows the darkness along it.",
+        "- Wavy lines: the same along a wave (wave height and wavelength can be set).",
+        "- Concentric circles and Spiral: around a center that can be moved, often best on the face or the subject. The spiral is one long line.",
+        "- Crosshatch: 2-4 layers of lines at different angles; darker parts get more layers. Lines of the same width (one depth for a V-bit) or growing with the tone.",
+        "- Squiggle: lines of one width that wave higher and more often where the picture is darker; where it is white the line stops. Gives many lines: a long job for a V-bit.",
+        "- Maze: the walls of a maze on a square grid, one pitch a cell; a wall's width follows the darkness along it.",
+        "Below the pattern the panel shows only the settings of the selected pattern.",
+    } },
     .{ .title = "Picture page: zoom and pan", .text = &.{
         "The orange frame is the workpiece. Only the part of the picture inside it is engraved; where the picture does not reach, the wood stays plain.",
         "- Drag with the left mouse button: moves the picture under the frame. This changes the picture's \"Center x\" and \"Center y\".",

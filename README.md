@@ -8,6 +8,8 @@ turns a picture into marks whose size follows the darkness (large dots or wide l
 where the picture is dark, plain wood where it is light), shows how they will look on
 plywood, and saves them as files for a laser engraver or a CNC router with a V-bit.
 
+![The Halftone page](docs/halftone_page.png)
+
 ## How it works
 
 The app has three steps, one page each:
@@ -31,8 +33,29 @@ Patterns:
 - **Lines**: straight parallel lines; a line's width changes along it.
 - **Wavy lines**: the same along a wave (wave height and wavelength can be set).
 - **Concentric circles** and **Spiral**: around a center that can be moved.
+- **Crosshatch**: 2-4 layers of lines at different angles; darker parts get more
+  layers. The lines are all the same width, or grow with the tone.
+- **Squiggle**: lines of one width that wave higher and more often where the picture
+  is darker.
+- **Maze**: the walls of a maze on a square grid; a wall's width follows the darkness.
 
-Pitch, largest mark (as a part of the pitch), angle and smallest mark can be set.
+Samples: the app's sample picture on a 200 × 250 mm workpiece, every pattern with
+its suggested settings, as the preview shows them on plywood.
+
+<table>
+<tr><td align="center"><a href="docs/sample_dots.png"><img src="docs/thumbs/sample_dots.png" width="240" alt="Dots"></a><br>Dots</td><td align="center"><a href="docs/sample_lines.png"><img src="docs/thumbs/sample_lines.png" width="240" alt="Lines"></a><br>Lines</td><td align="center"><a href="docs/sample_wavy.png"><img src="docs/thumbs/sample_wavy.png" width="240" alt="Wavy lines"></a><br>Wavy lines</td></tr>
+<tr><td align="center"><a href="docs/sample_rings.png"><img src="docs/thumbs/sample_rings.png" width="240" alt="Concentric circles"></a><br>Concentric circles</td><td align="center"><a href="docs/sample_spiral.png"><img src="docs/thumbs/sample_spiral.png" width="240" alt="Spiral"></a><br>Spiral</td><td align="center"><a href="docs/sample_hatch.png"><img src="docs/thumbs/sample_hatch.png" width="240" alt="Crosshatch"></a><br>Crosshatch</td></tr>
+<tr><td align="center"><a href="docs/sample_squiggle.png"><img src="docs/thumbs/sample_squiggle.png" width="240" alt="Squiggle"></a><br>Squiggle</td><td align="center"><a href="docs/sample_maze.png"><img src="docs/thumbs/sample_maze.png" width="240" alt="Maze"></a><br>Maze</td></tr>
+</table>
+
+Click a picture to see it larger.
+
+The pictures are made by the app itself:
+`HALFTONE_TEST=1 SDL_VIDEO_DRIVER=offscreen HALFTONE_TEST_DIR=/tmp/halftone-test HALFTONE_SAMPLES=<dir> ./zig-out/bin/halftone`
+saves them as BMP.
+
+Pitch, largest mark (as a part of the pitch), angle and smallest mark can be set; the
+panel shows only the settings of the selected pattern.
 Marks below the smallest mark are left out, so the lightest parts stay plain wood.
 
 "Suggested settings" proposes tones and a pattern size for the chosen part of the
@@ -138,3 +161,8 @@ the window and the file dialogs), but other systems have not been tried.
 Built with [Claude Code](https://claude.com/claude-code). I defined the
 features and requirements, chose the tools (Zig, LVGL, SDL3, stb),
 reviewed the results and tested the app; Claude wrote most of the code.
+
+## License
+
+MIT (see `LICENSE`). Bundled fonts: Montserrat (SIL Open Font License, `assets/Montserrat-OFL.txt`) and
+Font Awesome Free (`assets/FontAwesome-LICENSE.txt`).
