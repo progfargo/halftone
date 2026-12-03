@@ -50,7 +50,7 @@ its suggested settings, as the preview shows them on plywood.
 
 Click a picture to see it larger.
 
-The pictures are made by the app itself:
+The pictures are made by the app itself, in the `halftone` folder:
 `HALFTONE_TEST=1 SDL_VIDEO_DRIVER=offscreen HALFTONE_TEST_DIR=/tmp/halftone-test HALFTONE_SAMPLES=<dir> ./zig-out/bin/halftone`
 saves them as BMP.
 
@@ -123,9 +123,11 @@ No system libraries are needed besides libc.
 ## Building
 
 The only requirement is Zig 0.17.1. LVGL, SDL3 and stb are fetched and built by
-`zig build`; the first build takes a few minutes.
+`zig build`; the first build takes a few minutes. The app is in the `halftone`
+folder:
 
 ```sh
+cd halftone
 zig build                # zig-out/bin/halftone (ReleaseSafe)
 zig build run
 zig build -Doptimize=Debug
@@ -137,7 +139,7 @@ loops, and dragging and zooming stutter.
 ## Tests
 
 ```sh
-zig build test
+zig build test           # in the halftone folder
 ```
 
 runs the unit tests of the calculation (tones, patterns, the saved files and their
@@ -145,7 +147,7 @@ checks).
 
 The in-app test drives the real UI without opening a window (opens pictures, drags and
 zooms, changes settings, tries every pattern, saves every kind of file and checks
-them):
+them), in the `halftone` folder:
 
 ```sh
 HALFTONE_TEST=1 SDL_VIDEO_DRIVER=offscreen HALFTONE_TEST_DIR=/tmp/halftone-test ./zig-out/bin/halftone
