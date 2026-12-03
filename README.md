@@ -3,27 +3,69 @@
 A desktop halftone editor for engraving pictures into plywood, written in Zig with
 LVGL and SDL3.
 
+A photo on wood needs only one tone: burned or cut wood against plain wood. halftone
+turns a picture into marks whose size follows the darkness (large dots or wide lines
+where the picture is dark, plain wood where it is light), shows how they will look on
+plywood, and saves them as files for a laser engraver or a CNC router with a V-bit.
+
+## How it works
+
+The app has three steps, one page each:
+
 1. **Picture**: choose a picture (PNG, JPEG, BMP, GIF, TGA, PSD, PNM) and the size of
-   the workpiece. The workpiece is a window over the picture: drag the picture and set
-   its width to choose the part to engrave.
-2. **Gray tones**: brightness, contrast, gamma and invert.
-3. **Halftone**: dots, lines, wavy lines, concentric circles or a spiral. The size of
-   each mark follows the darkness: a dot's area, a line's width along it. Pitch, the
-   largest and smallest mark, angle, wave height and length, and the center of the
-   circles and the spiral can be set. The preview shows the marks on plywood.
+   the workpiece. The workpiece is an orange frame over the picture: only the part
+   inside it is engraved; where the picture does not reach, the wood stays plain.
+   - Drag: moves the picture under the frame.
+   - Mouse wheel: makes the picture larger or smaller around the pointer.
+   - Ctrl + drag: moves the frame over the picture.
+   - Ctrl + wheel: makes the frame larger or smaller (its proportion kept).
+   - "Fill the workpiece" makes the picture just cover the frame and centers it.
+2. **Gray tones**: brightness, contrast, gamma and invert. The halftone follows these
+   tones.
+3. **Halftone**: the pattern and the size of its marks, and the settings of the laser
+   and the CNC. The preview shows the marks on plywood at the size they will be cut.
+
+Patterns:
+
+- **Dots**: round dots on a square grid; a dot's area follows the darkness.
+- **Lines**: straight parallel lines; a line's width changes along it.
+- **Wavy lines**: the same along a wave (wave height and wavelength can be set).
+- **Concentric circles** and **Spiral**: around a center that can be moved.
+
+Pitch, largest mark (as a part of the pitch), angle and smallest mark can be set.
+Marks below the smallest mark are left out, so the lightest parts stay plain wood.
+
+"Suggested settings" proposes tones and a pattern size for the chosen part of the
+picture (levels and gamma from the picture's tones, pitch from the workpiece size, the
+center of circles and spirals on the part with the most detail). They are a starting
+point.
+
+Every setting has a "?" that explains it. The Help window explains zooming and
+panning, where the files start, preparing the laser and the CNC, safety, and how to
+check the files before the first run (CAMotics, NC Viewer, GRBL `$C`, LaserGRBL).
+
+Under the drawing the app shows the size, the number of marks, how much of the
+workpiece is engraved, and the estimated time for the laser and the V-bit.
 
 ## Files
 
-- **SVG (laser)**: the marks as filled shapes at actual size (mm), for laser software.
+- **SVG (laser)**: the marks as filled shapes at actual size (mm), for laser software
+  such as LightBurn or LaserGRBL. Origin at the top left.
 - **G-code (laser)**: for GRBL in laser mode (`$32=1`). Dots are burned as concentric
   circles one beam width apart; lines in passes one beam width apart, each pass only
-  where the line is wide enough.
+  where the line is wide enough. Power is given in percent and written as S using
+  "S at full power" (GRBL `$30`).
 - **G-code (V-bit)**: for a CNC router with a V-bit. The width of a mark sets its
-  depth; dots are plunges, lines are grooves whose depth changes along them. Marks
-  deeper than the deepest cut are cut narrower (shown as a warning).
+  depth from the bit angle; dots are plunges, lines are grooves whose depth changes
+  along them. Marks deeper than "Deepest cut" are cut narrower (shown as a warning).
 
 G-code is in millimeters with the origin at the bottom left corner of the workpiece,
-Z = 0 on its surface. The app estimates the machining time of both.
+Y up, Z = 0 on the surface of the plywood. The time estimates do not include
+acceleration, so the real job usually takes longer.
+
+The tests read every saved file back like a machine would (laser mode and power set
+before burning, no rapid moves inside the wood, the depth limit, everything on the
+workpiece), draw it, and compare the result with the halftone, for every pattern.
 
 ## Usage
 
@@ -32,17 +74,67 @@ halftone                 # opens with a sample picture
 halftone picture.jpg     # opens with this picture
 ```
 
-Ctrl+O chooses a picture; Esc closes the settings panel.
+| Key | Action |
+|---|---|
+| Ctrl+O | Choose a picture |
+| Drag / wheel | Move / zoom the picture (Picture page) |
+| Ctrl + drag / Ctrl + wheel | Move / size the workpiece frame (Picture page) |
+| Enter | Take the typed number |
+| Esc | Close the Help window or the settings panel |
+| Ctrl+V | Paste into the text field |
 
-## Build
+On macOS, Cmd works in place of Ctrl.
 
-Zig 0.17.1:
+## Tools
+
+- [Zig](https://ziglang.org) 0.17.1: the language and the build system.
+- [LVGL](https://lvgl.io) 9.6: the user interface.
+- [SDL3](https://libsdl.org) (through
+  [allyourcodebase/SDL](https://github.com/allyourcodebase/SDL)): the window, mouse
+  and keyboard, and the native open and save dialogs.
+- [stb](https://github.com/nothings/stb) (`stb_image`): reading picture files.
+- Fonts: Montserrat and Font Awesome Free (in `assets/`).
+
+No system libraries are needed besides libc.
+
+## Building
+
+The only requirement is Zig 0.17.1. LVGL, SDL3 and stb are fetched and built by
+`zig build`; the first build takes a few minutes.
 
 ```sh
-zig build                # zig-out/bin/halftone
+zig build                # zig-out/bin/halftone (ReleaseSafe)
 zig build run
-zig build test           # unit tests of the calculation
+zig build -Doptimize=Debug
 ```
 
-The first build compiles LVGL and SDL and takes a few minutes. Dependencies (LVGL 9.6,
-SDL3, stb) are fetched by `zig build`.
+The default build is ReleaseSafe: a debug build is about ten times slower in the pixel
+loops, and dragging and zooming stutter.
+
+## Tests
+
+```sh
+zig build test
+```
+
+runs the unit tests of the calculation (tones, patterns, the saved files and their
+checks).
+
+The in-app test drives the real UI without opening a window (opens pictures, drags and
+zooms, changes settings, tries every pattern, saves every kind of file and checks
+them):
+
+```sh
+HALFTONE_TEST=1 SDL_VIDEO_DRIVER=offscreen HALFTONE_TEST_DIR=/tmp/halftone-test ./zig-out/bin/halftone
+```
+
+It prints `test: ok` at the end. Add `HALFTONE_SHOT=<dir>` to save screenshots (BMP).
+
+## Platforms
+
+Developed and tested on Linux. Nothing in the code is Linux-specific (SDL3 provides
+the window and the file dialogs), but other systems have not been tried.
+
+Built with [Claude Code](https://claude.com/claude-code). I defined the
+features and requirements, chose the tools (Zig, LVGL, SDL3, stb),
+reviewed the results and tested the app; Claude wrote most of the code.
