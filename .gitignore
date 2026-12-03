@@ -4,7 +4,6 @@ CLAUDE.md
 
 # The backup program: local paths, not part of the app
 backup/
-.backupignore
 
 # Zig build output and cache
 halftone/.zig-cache/
