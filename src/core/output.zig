@@ -216,7 +216,7 @@ pub fn writeLaserGcode(w: ?*Writer, g: *const Geometry, l: Laser) !Estimate {
             // order 0, +1, -1, +2, -2, ...: each pass starts near the last one's end
             const step: f64 = @floatFromInt((k + 1) / 2);
             const o = if (k % 2 == 1) step * beam else -step * beam;
-            try laserPass(&m, p, o, k % 2 == 1, s, l.feed, &first);
+            try laserPass(&m, p, o, beam, k % 2 == 1, s, l.feed, &first);
         }
     }
     try m.print("M5\nG0 X0 Y0\nM2\n", .{});
@@ -224,8 +224,10 @@ pub fn writeLaserGcode(w: ?*Writer, g: *const Geometry, l: Laser) !Estimate {
 }
 
 /// One pass along a path at offset `o` across it, burning only where the
-/// path is at least 2|o| wide.
-fn laserPass(m: *Machine, p: []const Pt, o: f64, backward: bool, s: f64, feed: f64, first: *bool) !void {
+/// path is at least 2|o| wide. At the ends of the path the pass goes on as
+/// far as a round end of the line reaches, so the line burns with round ends
+/// like the halftone shows it.
+fn laserPass(m: *Machine, p: []const Pt, o: f64, beam: f64, backward: bool, s: f64, feed: f64, first: *bool) !void {
     const need = 2 * @abs(o) - 1e-9;
     var burning = false;
     var k: usize = 0;
@@ -235,6 +237,14 @@ fn laserPass(m: *Machine, p: []const Pt, o: f64, backward: bool, s: f64, feed: f
         const x = p[i].x + n[0] * o;
         const y = p[i].y + n[1] * o;
         const on = p[i].w >= need;
+        if (k == 0 and on) {
+            // start before the end of the path, on its round end
+            const e = roundEnd(p, i, o, beam);
+            if (e[0] != 0 or e[1] != 0) {
+                try m.travel(x + e[0], y + e[1]);
+                burning = true;
+            }
+        }
         if (k > 0) {
             const j = if (backward) i + 1 else i - 1;
             const prev_on = p[j].w >= need;
@@ -260,8 +270,30 @@ fn laserPass(m: *Machine, p: []const Pt, o: f64, backward: bool, s: f64, feed: f
                 try m.travel(x, y);
                 burning = true;
             }
+            if (k == p.len - 1) {
+                // and go on over the round end at the other end
+                const e = roundEnd(p, i, o, beam);
+                if (e[0] != 0 or e[1] != 0) try burnTo(m, x + e[0], y + e[1], s, feed, first);
+            }
         }
     }
+}
+
+/// How far a pass at offset `o` goes on past the end point `i` (first or
+/// last) of a path, outward: to the round end of the line (radius w/2), less
+/// the beam's own half width.
+fn roundEnd(p: []const Pt, i: usize, o: f64, beam: f64) [2]f64 {
+    if (p.len < 2) return .{ 0, 0 };
+    const r = p[i].w / 2;
+    const len = @sqrt(@max(0, r * r - o * o)) - beam / 2;
+    if (len <= 1e-9) return .{ 0, 0 };
+    // outward along the path's last segment
+    const j = if (i == 0) 1 else i - 1;
+    const dx = p[i].x - p[j].x;
+    const dy = p[i].y - p[j].y;
+    const l = std.math.hypot(dx, dy);
+    if (l < 1e-12) return .{ 0, 0 };
+    return .{ dx / l * len, dy / l * len };
 }
 
 fn burnTo(m: *Machine, x: f64, y: f64, s: f64, feed: f64, first: *bool) !void {
@@ -372,14 +404,18 @@ test "laser: concentric circles for a dot, passes for a line" {
     // the circle of radius 0.2 leaves a hole of 0.1: one more circle (beam/4) burns the middle
     try testing.expect(std.mem.indexOf(u8, s, "G0 X5.050 Y8.000\nG2 X5.050 Y8.000 I-0.050 J0\n") != null);
     try testing.expectEqual(@as(usize, 3), std.mem.count(u8, s, "G2 "));
-    // line up to 0.7 wide: center pass all along, side passes (+-0.2) where w >= 0.4
-    try testing.expect(std.mem.indexOf(u8, s, "G0 X2.000 Y4.000\nG1 X12.000 Y4.000 F600.000\nG1 X18.000 Y4.000 F600.000\n") != null);
+    // line up to 0.7 wide: center pass all along, side passes (+-0.2) where w >= 0.4;
+    // at the wide end (x 18, w 0.7) the passes go on over the round end, to
+    // sqrt(0.35^2 - o^2) less half the beam: 0.25 in the middle, 0.187 at +-0.2
+    // (at the narrow start, w 0.2, the beam's own round end is enough)
+    try testing.expect(std.mem.indexOf(u8, s, "G0 X2.000 Y4.000\nG1 X12.000 Y4.000 F600.000\nG1 X18.000 Y4.000 F600.000\nG1 X18.250 Y4.000 F600.000\n") != null);
     // w reaches 0.4 at x = 12 + 6 * 0.2 / 0.5 = 14.4; pass +0.2 (y 6.2 -> Y 3.8) runs backward,
     // pass -0.2 (y 5.8 -> Y 4.2) forward
-    try testing.expect(std.mem.indexOf(u8, s, "G0 X18.000 Y3.800\nG1 X14.400 Y3.800 F600.000\n") != null);
-    try testing.expect(std.mem.indexOf(u8, s, "G0 X14.400 Y4.200\nG1 X18.000 Y4.200 F600.000\n") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "G0 X18.187 Y3.800\nG1 X18.000 Y3.800 F600.000\nG1 X14.400 Y3.800 F600.000\n") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "G0 X14.400 Y4.200\nG1 X18.000 Y4.200 F600.000\nG1 X18.187 Y4.200 F600.000\n") != null);
     try testing.expect(std.mem.endsWith(u8, s, "M5\nG0 X0 Y0\nM2\n"));
-    try testing.expectApproxEqAbs(@as(f64, 2 * std.math.pi * 0.65 + 16 + 2 * 3.6), est.length, 1e-6);
+    const side_end = @sqrt(0.35 * 0.35 - 0.2 * 0.2) - 0.1;
+    try testing.expectApproxEqAbs(@as(f64, 2 * std.math.pi * 0.65 + 16 + 2 * 3.6 + 0.25 + 2 * side_end), est.length, 1e-6);
 }
 
 test "V-bit: depth follows the width" {
