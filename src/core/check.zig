@@ -375,7 +375,9 @@ test "files of every pattern read back right" {
     const ppm = 20;
 
     for (std.enums.values(pattern.Kind)) |kind| {
-        var g = try pattern.generate(gpa, &gray, .{ .kind = kind, .pitch = 2, .fill = 0.95, .min_size = 0.2 });
+        // the squiggle's line one beam wide: the laser burns lines in passes one
+        // beam apart, so a 0.3 mm line would come out 0.45 mm wide
+        var g = try pattern.generate(gpa, &gray, .{ .kind = kind, .pitch = 2, .fill = 0.95, .min_size = 0.15, .squiggle_width = laser.beam });
         defer g.deinit(gpa);
         var ref = try Bitmap.init(gpa, 60, 40, ppm);
         defer ref.deinit(gpa);

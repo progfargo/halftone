@@ -5,6 +5,8 @@
 //!   follows the darkness;
 //! - lines, wavy lines, concentric rings, spiral: lines whose width follows
 //!   the darkness along them;
+//! - squiggle: lines of one width that wave higher and faster where the
+//!   picture is darker;
 //! - crosshatch: layers of parallel lines at different angles, one more layer
 //!   for each step of darkness.
 //!
@@ -23,9 +25,10 @@ pub const Kind = enum {
     rings,
     spiral,
     hatch,
+    squiggle,
 
     pub fn usesAngle(k: Kind) bool {
-        return k == .dots or k == .lines or k == .wavy or k == .hatch;
+        return k == .dots or k == .lines or k == .wavy or k == .hatch or k == .squiggle;
     }
 
     pub fn usesCenter(k: Kind) bool {
@@ -54,6 +57,10 @@ pub const Params = struct {
     /// crosshatch: every line as wide as the largest mark (a layer starts at
     /// a step of darkness), or its width growing with the darkness
     hatch_same_width: bool = true,
+    /// squiggle: width of the line (mm) and the length of one wave where the
+    /// picture is black (mm); the wave swings at most 0.45 pitch to each side
+    squiggle_width: f64 = 0.3,
+    squiggle_wave: f64 = 1,
     /// marks smaller than this (dot diameter, line width; mm) are left out
     min_size: f64 = 0.2,
     /// distance between the points along a line before simplifying (mm)
@@ -264,6 +271,7 @@ pub fn generate(gpa: Allocator, gray: *const Gray, params: Params) !Geometry {
                 });
             }
         },
+        .squiggle => try squiggle(&b, gray, &p, ang),
         .rings => {
             const cx = mx + p.cx;
             const cy = my - p.cy;
@@ -352,6 +360,46 @@ fn lineSet(b: *Builder, gray: *const Gray, p: *const Params, ang: f64, amp: f64,
             const x = W / 2 + t * ux + off * nx;
             const y = H / 2 + t * uy + off * ny;
             try b.point(x, y, lw.at(gray.darkness(x, y)));
+        }
+        try b.cut();
+    }
+}
+
+/// Parallel lines one pitch apart in direction `ang`, all `squiggle_width`
+/// wide. Along each line the wave's height and the number of waves per mm grow
+/// with the darkness: at black it swings 0.45 pitch to each side, one wave
+/// every `squiggle_wave` mm; where the picture is white the line stops.
+fn squiggle(b: *Builder, gray: *const Gray, p: *const Params, ang: f64) !void {
+    const W = gray.width;
+    const H = gray.height;
+    const half_diag = std.math.hypot(W, H) / 2;
+    const ux = @cos(ang);
+    const uy = -@sin(ang);
+    const nx = -uy;
+    const ny = ux;
+    const amp_max = 0.45 * p.pitch;
+    const wave = @max(p.squiggle_wave, 0.1);
+    // points close enough to draw the shortest wave smoothly
+    const step = @min(p.step, wave / 16);
+    const n: i64 = @intFromFloat(@ceil((half_diag + amp_max) / p.pitch) + 1);
+    const steps: usize = @intFromFloat(@ceil(2 * half_diag / step));
+    var j: i64 = -n;
+    while (j <= n) : (j += 1) {
+        const c = @as(f64, @floatFromInt(j)) * p.pitch;
+        // every other line backwards: shorter moves between lines
+        const back = @mod(j, 2) != 0;
+        // the wave's turn, counted along the way the line is drawn
+        var phase: f64 = 0;
+        for (0..steps + 1) |s| {
+            const si = if (back) steps - s else s;
+            const t = -half_diag + @as(f64, @floatFromInt(si)) * step;
+            // the darkness on the middle of the line sets the wave there
+            const d = gray.darkness(W / 2 + t * ux + c * nx, H / 2 + t * uy + c * ny);
+            phase += 2 * std.math.pi * d * step / wave;
+            const off = c + amp_max * d * @sin(phase);
+            const x = W / 2 + t * ux + off * nx;
+            const y = H / 2 + t * uy + off * ny;
+            try b.point(x, y, if (d > 0.02) p.squiggle_width else 0);
         }
         try b.cut();
     }
@@ -513,6 +561,31 @@ test "crosshatch: one more layer for each step of darkness" {
         const q = g2.path(i);
         try testing.expectApproxEqAbs(q[0].y, q[q.len - 1].y, 1e-6);
     }
+}
+
+test "squiggle: one width, more line where it is darker" {
+    const gpa = testing.allocator;
+    var len: [3]f64 = undefined;
+    for ([_]f32{ 0.8, 0.5, 0 }, 0..) |v, i| {
+        var gray = try flatGray(gpa, v, 40, 20);
+        defer gray.deinit(gpa);
+        var g = try generate(gpa, &gray, .{ .kind = .squiggle, .pitch = 2, .angle = 0, .squiggle_width = 0.3, .squiggle_wave = 1 });
+        defer g.deinit(gpa);
+        for (g.pts.items) |q| if (q.x > 1 and q.x < 39 and q.y > 1 and q.y < 19) try testing.expectApproxEqAbs(@as(f64, 0.3), q.w, 1e-9);
+        // lines one pitch apart: y = 10 +- 2k, swinging at most 0.45 pitch
+        for (g.pts.items) |q| {
+            const dy = @mod(q.y - 10 + 1, 2) - 1;
+            try testing.expect(@abs(dy) <= 0.9 * (1 - v) + 1e-6);
+        }
+        len[i] = g.stats().length;
+    }
+    try testing.expect(len[0] < len[1] and len[1] < len[2]);
+    // white: nothing
+    var white = try flatGray(gpa, 1, 40, 20);
+    defer white.deinit(gpa);
+    var gw = try generate(gpa, &white, .{ .kind = .squiggle });
+    defer gw.deinit(gpa);
+    try testing.expectEqual(@as(usize, 0), gw.pathCount());
 }
 
 test "simplify keeps corners and width changes" {

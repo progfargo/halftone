@@ -139,6 +139,12 @@ pub fn suggest(lum: []const f32, cols: usize, rows: usize, W: f64, H: f64, curre
             p.fill = 0.9;
             p.angle = 45;
         },
+        // squiggle: horizontal lines, two waves per pitch at black
+        .squiggle => {
+            p.angle = 0;
+            p.squiggle_wave = roundHalfUp(p.pitch / 2 * 10) / 10;
+            p.squiggle_width = @max(p.squiggle_width, beam);
+        },
         .rings, .spiral => {
             p.fill = 0.9;
             const c = detailCenter(lum, cols, rows, W, H);

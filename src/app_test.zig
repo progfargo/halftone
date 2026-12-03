@@ -329,6 +329,7 @@ pub fn run(allocator: std.mem.Allocator, io_: Io) !void {
         try expect(isVisible(.cx) == k.usesCenter(), "center shown for circles and spiral");
         try expect(isVisible(.wave_amp) == (k == .wavy), "wave settings for wavy lines");
         try expect(isVisible(.hatch_layers) == (k == .hatch), "layers for crosshatch");
+        try expect(isVisible(.squiggle_wave) == (k == .squiggle) and isVisible(.fill) == (k != .squiggle), "squiggle: its own line width and wave");
         var name: [32]u8 = undefined;
         shot(std.fmt.bufPrint(&name, "04_{s}", .{@tagName(k)}) catch "04");
     }
@@ -347,6 +348,16 @@ pub fn run(allocator: std.mem.Allocator, io_: Io) !void {
         shot("04_hatch_tone_width");
         try choose(control(.hatch_width), 0);
         try choose(control(.hatch_layers), 1);
+    }
+
+    // --- Squiggle: shorter waves, more line ---
+    {
+        try choose(control(.kind), 6);
+        const len1 = geom().stats().length;
+        try typeInto(control(.squiggle_wave), "0.5");
+        try expect(app.patternParams().squiggle_wave == 0.5 and geom().stats().length > len1, "shorter waves, more line");
+        shot("04_squiggle_short_waves");
+        try typeInto(control(.squiggle_wave), "1");
     }
 
     // --- Pattern settings ---
