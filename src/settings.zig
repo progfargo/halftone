@@ -86,7 +86,7 @@ pub const Group = struct {
 
 const angled: []const Kind = &.{ .dots, .lines, .wavy, .hatch, .squiggle };
 /// the patterns whose marks follow the largest mark
-const filled: []const Kind = &.{ .dots, .lines, .wavy, .rings, .spiral, .hatch };
+const filled: []const Kind = &.{ .dots, .lines, .wavy, .rings, .spiral, .hatch, .maze };
 const centered: []const Kind = &.{ .rings, .spiral };
 
 pub const groups = [_]Group{
@@ -109,7 +109,7 @@ pub const groups = [_]Group{
         .{ .id = .invert, .help = "Swaps light and dark: the light parts of the picture are engraved instead of the dark ones. For pictures on a dark background, or to engrave a negative.", .label = "Invert (engrave the light parts)", .kind = .check },
     } },
     .{ .title = "Halftone", .page = .halftone, .fields = &.{
-        .{ .id = .kind, .help = "The shape of the marks. Dots: round dots on a square grid, their area follows the darkness. Lines: straight parallel lines, their width follows the darkness along them. Wavy lines: the same along a wave. Concentric circles: circles around a center. Spiral: one line winding out from a center. Crosshatch: layers of lines at different angles, more layers where the picture is darker. Squiggle: lines of one width that wave higher and faster where the picture is darker. Below it are the settings of the selected pattern.", .label = "Pattern", .kind = .select, .opts = &.{
+        .{ .id = .kind, .help = "The shape of the marks. Dots: round dots on a square grid, their area follows the darkness. Lines: straight parallel lines, their width follows the darkness along them. Wavy lines: the same along a wave. Concentric circles: circles around a center. Spiral: one line winding out from a center. Crosshatch: layers of lines at different angles, more layers where the picture is darker. Squiggle: lines of one width that wave higher and faster where the picture is darker. Maze: the walls of a maze, their width follows the darkness. Below it are the settings of the selected pattern.", .label = "Pattern", .kind = .select, .opts = &.{
             .{ .value = "dots", .label = "Dots" },
             .{ .value = "lines", .label = "Lines" },
             .{ .value = "wavy", .label = "Wavy lines" },
@@ -117,8 +117,9 @@ pub const groups = [_]Group{
             .{ .value = "spiral", .label = "Spiral" },
             .{ .value = "hatch", .label = "Crosshatch" },
             .{ .value = "squiggle", .label = "Squiggle" },
+            .{ .value = "maze", .label = "Maze" },
         } },
-        .{ .id = .pitch, .help = "Distance between the dots, lines, circles or spiral turns, in mm; for the squiggle, between the middles of its lines. Smaller shows more detail but takes longer and needs a thinner beam or a finer bit. To start: 1-2 mm for a laser, 2-4 mm for a V-bit.", .label = "Pitch (mm)", .min = 0.2, .max = 50 },
+        .{ .id = .pitch, .help = "Distance between the dots, lines, circles or spiral turns, in mm; for the squiggle, between the middles of its lines; for the maze, the size of a cell. Smaller shows more detail but takes longer and needs a thinner beam or a finer bit. To start: 1-2 mm for a laser, 2-4 mm for a V-bit.", .label = "Pitch (mm)", .min = 0.2, .max = 50 },
         .{ .id = .fill, .help = "Size of the mark where the picture is black, as a part of the pitch: the dot diameter or the line width. At 1 neighboring marks touch; below 1 a thin line of wood stays between them; above 1 dark areas merge. It is a part of the pitch so the tones stay the same when the pitch changes. Crosshatch: how much of the wood all the layers together engrave where the picture is black (0.9: nine tenths); each layer's lines are thinner.", .label = "Largest mark (× pitch)", .min = 0.05, .max = 1.5, .kinds = filled },
         .{ .id = .angle, .help = "Direction of the dot grid or of the lines, in degrees, counterclockwise. 45 is the classic halftone angle; 0 gives horizontal lines. Crosshatch: the direction of the first layer; the others are turned from it.", .label = "Angle (degrees)", .kinds = angled },
         .{ .id = .wave_amp, .help = "How far the wavy lines swing to each side, in mm.", .label = "Wave height (mm)", .min = 0, .max = 100, .kinds = &.{.wavy} },

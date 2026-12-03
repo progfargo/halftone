@@ -145,6 +145,8 @@ pub fn suggest(lum: []const f32, cols: usize, rows: usize, W: f64, H: f64, curre
             p.squiggle_wave = roundHalfUp(p.pitch / 2 * 10) / 10;
             p.squiggle_width = @max(p.squiggle_width, beam);
         },
+        // maze: walls nearly closing the corridors where it is black
+        .maze => p.fill = 0.9,
         .rings, .spiral => {
             p.fill = 0.9;
             const c = detailCenter(lum, cols, rows, W, H);

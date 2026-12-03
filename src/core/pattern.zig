@@ -8,7 +8,9 @@
 //! - squiggle: lines of one width that wave higher and faster where the
 //!   picture is darker;
 //! - crosshatch: layers of parallel lines at different angles, one more layer
-//!   for each step of darkness.
+//!   for each step of darkness;
+//! - maze: the walls of a maze on a square grid; a wall's width follows the
+//!   darkness along it.
 //!
 //! A line is a path of points, each with its own width. Where a mark would be
 //! narrower than the smallest size, or is outside the workpiece, the path is
@@ -26,6 +28,7 @@ pub const Kind = enum {
     spiral,
     hatch,
     squiggle,
+    maze,
 
     pub fn usesAngle(k: Kind) bool {
         return k == .dots or k == .lines or k == .wavy or k == .hatch or k == .squiggle;
@@ -272,6 +275,7 @@ pub fn generate(gpa: Allocator, gray: *const Gray, params: Params) !Geometry {
             }
         },
         .squiggle => try squiggle(&b, gray, &p, ang),
+        .maze => try maze(gpa, &b, gray, &p, max_w),
         .rings => {
             const cx = mx + p.cx;
             const cy = my - p.cy;
@@ -402,6 +406,160 @@ fn squiggle(b: *Builder, gray: *const Gray, p: *const Params, ang: f64) !void {
             try b.point(x, y, if (d > 0.02) p.squiggle_width else 0);
         }
         try b.cut();
+    }
+}
+
+/// The walls of a maze whose cells are one pitch square, centered on the
+/// workpiece. The maze is a random spanning tree of the cells (depth first,
+/// so long winding corridors), the same for the same grid. Walls touching
+/// end to end are joined into long paths; a wall's width follows the darkness
+/// along it, up to `max_w`.
+fn maze(gpa: Allocator, b: *Builder, gray: *const Gray, p: *const Params, max_w: f64) !void {
+    const W = gray.width;
+    const H = gray.height;
+    const pitch = p.pitch;
+    const cw: usize = @intFromFloat(@max(1, @ceil(W / pitch)));
+    const ch: usize = @intFromFloat(@max(1, @ceil(H / pitch)));
+    // top left corner of the grid
+    const ox = (W - @as(f64, @floatFromInt(cw)) * pitch) / 2;
+    const oy = (H - @as(f64, @floatFromInt(ch)) * pitch) / 2;
+
+    // walls between grid corners: h[j*cw + i] from corner (i, j) to (i+1, j),
+    // v[j*(cw+1) + i] from corner (i, j) to (i, j+1); all there at first
+    const h = try gpa.alloc(bool, cw * (ch + 1));
+    defer gpa.free(h);
+    const v = try gpa.alloc(bool, (cw + 1) * ch);
+    defer gpa.free(v);
+    @memset(h, true);
+    @memset(v, true);
+
+    // carve the corridors: depth first from the top left cell
+    {
+        const seen = try gpa.alloc(bool, cw * ch);
+        defer gpa.free(seen);
+        @memset(seen, false);
+        var stack: std.ArrayList(usize) = .empty;
+        defer stack.deinit(gpa);
+        var prng = std.Random.DefaultPrng.init(1);
+        const rnd = prng.random();
+        seen[0] = true;
+        try stack.append(gpa, 0);
+        while (stack.items.len > 0) {
+            const c = stack.items[stack.items.len - 1];
+            const i = c % cw;
+            const j = c / cw;
+            var next: [4]usize = undefined;
+            var dirs: [4]u2 = undefined;
+            var n: usize = 0;
+            if (i > 0 and !seen[c - 1]) {
+                next[n] = c - 1;
+                dirs[n] = 0;
+                n += 1;
+            }
+            if (i + 1 < cw and !seen[c + 1]) {
+                next[n] = c + 1;
+                dirs[n] = 1;
+                n += 1;
+            }
+            if (j > 0 and !seen[c - cw]) {
+                next[n] = c - cw;
+                dirs[n] = 2;
+                n += 1;
+            }
+            if (j + 1 < ch and !seen[c + cw]) {
+                next[n] = c + cw;
+                dirs[n] = 3;
+                n += 1;
+            }
+            if (n == 0) {
+                _ = stack.pop();
+                continue;
+            }
+            const k = rnd.uintLessThan(usize, n);
+            switch (dirs[k]) {
+                0 => v[j * (cw + 1) + i] = false, // left
+                1 => v[j * (cw + 1) + i + 1] = false, // right
+                2 => h[j * cw + i] = false, // up
+                3 => h[(j + 1) * cw + i] = false, // down
+            }
+            seen[next[k]] = true;
+            try stack.append(gpa, next[k]);
+        }
+    }
+
+    // the wall leaving corner (i, j) in direction d (0 left, 1 right, 2 up,
+    // 3 down), if there is one that is not drawn yet
+    const Walk = struct {
+        h: []bool,
+        v: []bool,
+        cw: usize,
+        ch: usize,
+        fn wall(s: @This(), i: usize, j: usize, d: u2) ?*bool {
+            return switch (d) {
+                0 => if (i > 0 and s.h[j * s.cw + i - 1]) &s.h[j * s.cw + i - 1] else null,
+                1 => if (i < s.cw and s.h[j * s.cw + i]) &s.h[j * s.cw + i] else null,
+                2 => if (j > 0 and s.v[(j - 1) * (s.cw + 1) + i]) &s.v[(j - 1) * (s.cw + 1) + i] else null,
+                3 => if (j < s.ch and s.v[j * (s.cw + 1) + i]) &s.v[j * (s.cw + 1) + i] else null,
+            };
+        }
+        fn count(s: @This(), i: usize, j: usize) usize {
+            var n: usize = 0;
+            for ([_]u2{ 0, 1, 2, 3 }) |d| {
+                if (s.wall(i, j, d) != null) n += 1;
+            }
+            return n;
+        }
+    };
+    const walk: Walk = .{ .h = h, .v = v, .cw = cw, .ch = ch };
+    const per_wall: usize = @intFromFloat(@max(1, @ceil(pitch / p.step)));
+
+    // draw the walls, starting at the ends of wall chains, then anywhere;
+    // at each corner keep going straight if the wall continues
+    for (0..2) |pass| {
+        for (0..ch + 1) |cj0| {
+            for (0..cw + 1) |ci0| {
+                while (walk.count(ci0, cj0) > 0 and (pass == 1 or walk.count(ci0, cj0) == 1)) {
+                    var i = ci0;
+                    var j = cj0;
+                    var d: u2 = 0;
+                    {
+                        const x = ox + @as(f64, @floatFromInt(i)) * pitch;
+                        const y = oy + @as(f64, @floatFromInt(j)) * pitch;
+                        try b.point(x, y, max_w * gray.darkness(x, y));
+                    }
+                    while (true) {
+                        if (walk.wall(i, j, d) == null) {
+                            var found = false;
+                            for ([_]u2{ 0, 1, 2, 3 }) |e| {
+                                if (!found and walk.wall(i, j, e) != null) {
+                                    d = e;
+                                    found = true;
+                                }
+                            }
+                            if (!found) break;
+                        }
+                        walk.wall(i, j, d).?.* = false;
+                        const x0 = ox + @as(f64, @floatFromInt(i)) * pitch;
+                        const y0 = oy + @as(f64, @floatFromInt(j)) * pitch;
+                        switch (d) {
+                            0 => i -= 1,
+                            1 => i += 1,
+                            2 => j -= 1,
+                            3 => j += 1,
+                        }
+                        const x1 = ox + @as(f64, @floatFromInt(i)) * pitch;
+                        const y1 = oy + @as(f64, @floatFromInt(j)) * pitch;
+                        for (1..per_wall + 1) |s| {
+                            const t = @as(f64, @floatFromInt(s)) / @as(f64, @floatFromInt(per_wall));
+                            const x = x0 + t * (x1 - x0);
+                            const y = y0 + t * (y1 - y0);
+                            try b.point(x, y, max_w * gray.darkness(x, y));
+                        }
+                    }
+                    try b.cut();
+                }
+            }
+        }
     }
 }
 
@@ -584,6 +742,38 @@ test "squiggle: one width, more line where it is darker" {
     var white = try flatGray(gpa, 1, 40, 20);
     defer white.deinit(gpa);
     var gw = try generate(gpa, &white, .{ .kind = .squiggle });
+    defer gw.deinit(gpa);
+    try testing.expectEqual(@as(usize, 0), gw.pathCount());
+}
+
+test "maze: walls one pitch apart, width follows the darkness" {
+    const gpa = testing.allocator;
+    var gray = try flatGray(gpa, 0.5, 40, 20);
+    defer gray.deinit(gpa);
+    var g = try generate(gpa, &gray, .{ .kind = .maze, .pitch = 2, .fill = 0.8, .tolerance = 0 });
+    defer g.deinit(gpa);
+    try testing.expect(g.pathCount() > 0);
+    // every point is on a grid line (x or y a multiple of 2), every wall step
+    // is along one of them; inside, the walls are 0.8 mm wide
+    for (0..g.pathCount()) |i| {
+        const q = g.path(i);
+        for (q, 0..) |pt, k| {
+            const on_x = @abs(pt.x - 2 * @round(pt.x / 2)) < 1e-9;
+            const on_y = @abs(pt.y - 2 * @round(pt.y / 2)) < 1e-9;
+            try testing.expect(on_x or on_y);
+            if (k > 0) try testing.expect(@abs(pt.x - q[k - 1].x) < 1e-9 or @abs(pt.y - q[k - 1].y) < 1e-9);
+            if (edgeDistance(pt.x, pt.y, 40, 20) > 0.5) try testing.expectApproxEqAbs(@as(f64, 0.8), pt.w, 1e-6);
+        }
+    }
+    // a maze of 20 x 10 cells: 430 cell sides, 199 openings, so 231 walls;
+    // the 60 on the border are on the edge and left out, and the walls
+    // reaching the border stop just before it
+    const len = g.stats().length;
+    try testing.expect(len <= 171 * 2 + 1e-6 and len > 171 * 2 - 20);
+    // white: nothing
+    var white = try flatGray(gpa, 1, 40, 20);
+    defer white.deinit(gpa);
+    var gw = try generate(gpa, &white, .{ .kind = .maze });
     defer gw.deinit(gpa);
     try testing.expectEqual(@as(usize, 0), gw.pathCount());
 }
