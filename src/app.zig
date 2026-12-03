@@ -156,6 +156,8 @@ pub fn patternParams() core.pattern.Params {
         .angle = v.num(.angle),
         .wave_amp = v.num(.wave_amp),
         .wave_len = v.num(.wave_len),
+        .hatch_layers = @intFromFloat(std.math.clamp(v.num(.hatch_layers), 1, 6)),
+        .hatch_same_width = !std.mem.eql(u8, v.get(.hatch_width), "tone"),
         .cx = v.num(.cx),
         .cy = v.num(.cy),
         .min_size = v.num(.min_size),

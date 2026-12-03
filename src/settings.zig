@@ -31,6 +31,8 @@ pub const Id = enum {
     angle,
     wave_amp,
     wave_len,
+    hatch_layers,
+    hatch_width,
     cx,
     cy,
     min_size,
@@ -80,7 +82,7 @@ pub const Group = struct {
     fields: []const Field,
 };
 
-const angled: []const Kind = &.{ .dots, .lines, .wavy };
+const angled: []const Kind = &.{ .dots, .lines, .wavy, .hatch };
 const centered: []const Kind = &.{ .rings, .spiral };
 
 pub const groups = [_]Group{
@@ -103,18 +105,28 @@ pub const groups = [_]Group{
         .{ .id = .invert, .help = "Swaps light and dark: the light parts of the picture are engraved instead of the dark ones. For pictures on a dark background, or to engrave a negative.", .label = "Invert (engrave the light parts)", .kind = .check },
     } },
     .{ .title = "Halftone", .page = .halftone, .fields = &.{
-        .{ .id = .kind, .help = "The shape of the marks. Dots: round dots on a square grid, their area follows the darkness. Lines: straight parallel lines, their width follows the darkness along them. Wavy lines: the same along a wave. Concentric circles: circles around a center. Spiral: one line winding out from a center.", .label = "Pattern", .kind = .select, .opts = &.{
+        .{ .id = .kind, .help = "The shape of the marks. Dots: round dots on a square grid, their area follows the darkness. Lines: straight parallel lines, their width follows the darkness along them. Wavy lines: the same along a wave. Concentric circles: circles around a center. Spiral: one line winding out from a center. Crosshatch: layers of lines at different angles, more layers where the picture is darker. Below it are the settings of the selected pattern.", .label = "Pattern", .kind = .select, .opts = &.{
             .{ .value = "dots", .label = "Dots" },
             .{ .value = "lines", .label = "Lines" },
             .{ .value = "wavy", .label = "Wavy lines" },
             .{ .value = "rings", .label = "Concentric circles" },
             .{ .value = "spiral", .label = "Spiral" },
+            .{ .value = "hatch", .label = "Crosshatch" },
         } },
         .{ .id = .pitch, .help = "Distance between the dots, lines, circles or spiral turns, in mm. Smaller shows more detail but takes longer and needs a thinner beam or a finer bit. To start: 1-2 mm for a laser, 2-4 mm for a V-bit.", .label = "Pitch (mm)", .min = 0.2, .max = 50 },
-        .{ .id = .fill, .help = "Size of the mark where the picture is black, as a part of the pitch: the dot diameter or the line width. At 1 neighboring marks touch; below 1 a thin line of wood stays between them; above 1 dark areas merge. It is a part of the pitch so the tones stay the same when the pitch changes.", .label = "Largest mark (× pitch)", .min = 0.05, .max = 1.5 },
-        .{ .id = .angle, .help = "Direction of the dot grid or of the lines, in degrees, counterclockwise. 45 is the classic halftone angle; 0 gives horizontal lines.", .label = "Angle (degrees)", .kinds = angled },
+        .{ .id = .fill, .help = "Size of the mark where the picture is black, as a part of the pitch: the dot diameter or the line width. At 1 neighboring marks touch; below 1 a thin line of wood stays between them; above 1 dark areas merge. It is a part of the pitch so the tones stay the same when the pitch changes. Crosshatch: how much of the wood all the layers together engrave where the picture is black (0.9: nine tenths); each layer's lines are thinner.", .label = "Largest mark (× pitch)", .min = 0.05, .max = 1.5 },
+        .{ .id = .angle, .help = "Direction of the dot grid or of the lines, in degrees, counterclockwise. 45 is the classic halftone angle; 0 gives horizontal lines. Crosshatch: the direction of the first layer; the others are turned from it.", .label = "Angle (degrees)", .kinds = angled },
         .{ .id = .wave_amp, .help = "How far the wavy lines swing to each side, in mm.", .label = "Wave height (mm)", .min = 0, .max = 100, .kinds = &.{.wavy} },
         .{ .id = .wave_len, .help = "Length of one wave along the line, in mm.", .label = "Wavelength (mm)", .min = 0.5, .max = 1000, .kinds = &.{.wavy} },
+        .{ .id = .hatch_layers, .help = "How many layers of lines there are. Each layer is turned by 180 degrees divided by the number of layers (2 layers: 0 and 90 degrees; 4 layers: 0, 45, 90 and 135). The lightest tones get only the first layer, the darkest all of them. More layers give more steps of tone.", .label = "Layers", .kind = .select, .kinds = &.{.hatch}, .opts = &.{
+            .{ .value = "2", .label = "2 layers" },
+            .{ .value = "3", .label = "3 layers" },
+            .{ .value = "4", .label = "4 layers" },
+        } },
+        .{ .id = .hatch_width, .help = "Same width: all lines are equally wide, and the tone comes only from the number of layers: the classic engraving look, and with a V-bit every groove is cut at the same depth. Grows with the tone: within each layer the lines get wider with the darkness, for smoother tones.", .label = "Line width", .kind = .select, .kinds = &.{.hatch}, .opts = &.{
+            .{ .value = "same", .label = "Same width" },
+            .{ .value = "tone", .label = "Grows with the tone" },
+        } },
         .{ .id = .cx, .help = "Middle of the circles or the spiral, from the middle of the workpiece, in mm (positive: to the right). It often looks best on the face or the subject.", .label = "Center x (mm from the middle)", .kinds = centered },
         .{ .id = .cy, .help = "Middle of the circles or the spiral, from the middle of the workpiece, in mm (positive: up). It often looks best on the face or the subject.", .label = "Center y (mm from the middle, up)", .kinds = centered },
         .{ .id = .min_size, .help = "Marks smaller than this (dot diameter or line width, in mm) are left out, so the lightest parts stay plain wood. Set it to about the smallest mark the machine makes: the laser beam width, or what the V-bit cuts at a shallow depth.", .label = "Smallest mark (mm)", .min = 0.01, .max = 10 },
@@ -203,7 +215,7 @@ const defaults = [_]struct { Id, []const u8 }{
     .{ .width, "200" },     .{ .height, "250" },   .{ .iw, "200" },      .{ .ix, "0" },
     .{ .iy, "0" },          .{ .brightness, "0" }, .{ .contrast, "0" },  .{ .gamma, "1" },
     .{ .invert, "false" },  .{ .kind, "dots" },    .{ .pitch, "2" },     .{ .fill, "0.95" },
-    .{ .angle, "45" },      .{ .wave_amp, "1" },   .{ .wave_len, "10" }, .{ .cx, "0" },
+    .{ .angle, "45" },      .{ .wave_amp, "1" },   .{ .wave_len, "10" }, .{ .hatch_layers, "3" }, .{ .hatch_width, "same" }, .{ .cx, "0" },
     .{ .cy, "0" },          .{ .min_size, "0.2" }, .{ .beam, "0.15" },   .{ .power, "80" },
     .{ .s_max, "1000" },    .{ .laser_feed, "3000" }, .{ .bit_angle, "90" }, .{ .max_depth, "1.5" },
     .{ .safe_z, "5" },      .{ .travel_z, "1" },   .{ .cnc_feed, "1000" }, .{ .plunge, "300" },

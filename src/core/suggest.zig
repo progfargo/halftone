@@ -134,6 +134,11 @@ pub fn suggest(lum: []const f32, cols: usize, rows: usize, W: f64, H: f64, curre
             p.wave_amp = roundHalfUp(p.pitch * 0.6 * 10) / 10;
             p.wave_len = roundHalfUp(p.pitch * 6);
         },
+        // crosshatch: all layers together nearly close the dark areas
+        .hatch => {
+            p.fill = 0.9;
+            p.angle = 45;
+        },
         .rings, .spiral => {
             p.fill = 0.9;
             const c = detailCenter(lum, cols, rows, W, H);

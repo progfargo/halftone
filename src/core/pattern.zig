@@ -4,7 +4,9 @@
 //! - dots: round dots on a square grid, turned by the angle; the dot's area
 //!   follows the darkness;
 //! - lines, wavy lines, concentric rings, spiral: lines whose width follows
-//!   the darkness along them.
+//!   the darkness along them;
+//! - crosshatch: layers of parallel lines at different angles, one more layer
+//!   for each step of darkness.
 //!
 //! A line is a path of points, each with its own width. Where a mark would be
 //! narrower than the smallest size, or is outside the workpiece, the path is
@@ -20,9 +22,10 @@ pub const Kind = enum {
     wavy,
     rings,
     spiral,
+    hatch,
 
     pub fn usesAngle(k: Kind) bool {
-        return k == .dots or k == .lines or k == .wavy;
+        return k == .dots or k == .lines or k == .wavy or k == .hatch;
     }
 
     pub fn usesCenter(k: Kind) bool {
@@ -46,6 +49,11 @@ pub const Params = struct {
     /// (mm, x to the right, y up)
     cx: f64 = 0,
     cy: f64 = 0,
+    /// crosshatch: number of layers (2-4), their angles 180 / layers apart
+    hatch_layers: u8 = 3,
+    /// crosshatch: every line as wide as the largest mark (a layer starts at
+    /// a step of darkness), or its width growing with the darkness
+    hatch_same_width: bool = true,
     /// marks smaller than this (dot diameter, line width; mm) are left out
     min_size: f64 = 0.2,
     /// distance between the points along a line before simplifying (mm)
@@ -240,22 +248,20 @@ pub fn generate(gpa: Allocator, gray: *const Gray, params: Params) !Geometry {
         },
         .lines, .wavy => {
             const amp = if (p.kind == .wavy) p.wave_amp else 0;
-            const wl = @max(p.wave_len, 0.1);
-            const n: i64 = @intFromFloat(@ceil((half_diag + @abs(amp)) / p.pitch) + 1);
-            const steps: usize = @intFromFloat(@ceil(2 * half_diag / p.step));
-            var j: i64 = -n;
-            while (j <= n) : (j += 1) {
-                const c = @as(f64, @floatFromInt(j)) * p.pitch;
-                const back = @mod(j, 2) != 0;
-                for (0..steps + 1) |s| {
-                    const si = if (back) steps - s else s;
-                    const t = -half_diag + @as(f64, @floatFromInt(si)) * p.step;
-                    const off = c + amp * @sin(2 * std.math.pi * t / wl);
-                    const x = mx + t * ux + off * nx;
-                    const y = my + t * uy + off * ny;
-                    try b.point(x, y, max_w * gray.darkness(x, y));
-                }
-                try b.cut();
+            try lineSet(&b, gray, &p, ang, amp, .{ .max_w = max_w });
+        },
+        .hatch => {
+            // the largest mark is the dark of all layers together: each layer's
+            // lines are thinner, so that all of them engrave `fill` of the wood
+            const n: usize = std.math.clamp(p.hatch_layers, 1, 6);
+            const f_all = std.math.clamp(p.fill, 0.01, 0.99);
+            const f = 1 - std.math.pow(f64, 1 - f_all, 1 / @as(f64, @floatFromInt(n)));
+            for (0..n) |i| {
+                const a = ang + @as(f64, @floatFromInt(i)) * std.math.pi / @as(f64, @floatFromInt(n));
+                try lineSet(&b, gray, &p, a, 0, .{
+                    .max_w = f * p.pitch,
+                    .layer = .{ .lo = hatchCover(f, i), .hi = hatchCover(f, i + 1), .same_width = p.hatch_same_width },
+                });
             }
         },
         .rings => {
@@ -298,6 +304,57 @@ pub fn generate(gpa: Allocator, gray: *const Gray, params: Params) !Geometry {
     }
     try b.cut();
     return g;
+}
+
+/// How wide a line is for a darkness
+const LineWidth = struct {
+    max_w: f64,
+    /// crosshatch: the line belongs to layer `index`; `lo` and `hi` are the
+    /// parts of the wood engraved without and with this layer
+    layer: ?struct { lo: f64, hi: f64, same_width: bool } = null,
+
+    fn at(lw: LineWidth, d: f64) f64 {
+        const l = lw.layer orelse return lw.max_w * d;
+        if (l.same_width) return if (d > (l.lo + l.hi) / 2) lw.max_w else 0;
+        // the layer grows from nothing to full width between its two tones
+        return lw.max_w * std.math.clamp((d - l.lo) / @max(l.hi - l.lo, 1e-9), 0, 1);
+    }
+};
+
+/// Engraved part of the wood with `k` layers of lines that each cover `f`
+/// of it (the layers cross, so they overlap)
+fn hatchCover(f: f64, k: usize) f64 {
+    return 1 - std.math.pow(f64, 1 - f, @floatFromInt(k));
+}
+
+/// Parallel lines one pitch apart over the whole workpiece, in direction
+/// `ang` (radians, counterclockwise), waving `amp` mm to each side.
+fn lineSet(b: *Builder, gray: *const Gray, p: *const Params, ang: f64, amp: f64, lw: LineWidth) !void {
+    const W = gray.width;
+    const H = gray.height;
+    const half_diag = std.math.hypot(W, H) / 2;
+    const ux = @cos(ang);
+    const uy = -@sin(ang);
+    const nx = -uy;
+    const ny = ux;
+    const wl = @max(p.wave_len, 0.1);
+    const n: i64 = @intFromFloat(@ceil((half_diag + @abs(amp)) / p.pitch) + 1);
+    const steps: usize = @intFromFloat(@ceil(2 * half_diag / p.step));
+    var j: i64 = -n;
+    while (j <= n) : (j += 1) {
+        const c = @as(f64, @floatFromInt(j)) * p.pitch;
+        // every other line backwards: shorter moves between lines
+        const back = @mod(j, 2) != 0;
+        for (0..steps + 1) |s| {
+            const si = if (back) steps - s else s;
+            const t = -half_diag + @as(f64, @floatFromInt(si)) * p.step;
+            const off = c + amp * @sin(2 * std.math.pi * t / wl);
+            const x = W / 2 + t * ux + off * nx;
+            const y = H / 2 + t * uy + off * ny;
+            try b.point(x, y, lw.at(gray.darkness(x, y)));
+        }
+        try b.cut();
+    }
 }
 
 /// Distance from (x, y) to the nearest edge of the workpiece
@@ -425,6 +482,36 @@ test "spiral turns are one pitch apart" {
         if (a < 0) a += 2 * std.math.pi;
         const turns = r / 4 - a / (2 * std.math.pi);
         try testing.expectApproxEqAbs(@round(turns), turns, 1e-6);
+    }
+}
+
+test "crosshatch: one more layer for each step of darkness" {
+    const gpa = testing.allocator;
+    // fill 0.875 with 3 layers: each layer covers 0.5 of the wood (1 mm lines
+    // at 2 mm); 1, 2, 3 layers cover 0.5, 0.75, 0.875, so the layers turn on
+    // above the darkness 0.25, 0.625 and 0.8125
+    var gray = try flatGray(gpa, 0.3, 40, 40); // darkness 0.7
+    defer gray.deinit(gpa);
+    var g = try generate(gpa, &gray, .{ .kind = .hatch, .pitch = 2, .fill = 0.875, .angle = 0, .hatch_layers = 3 });
+    defer g.deinit(gpa);
+    var horizontal: usize = 0;
+    var other: usize = 0;
+    for (0..g.pathCount()) |i| {
+        const q = g.path(i);
+        if (@abs(q[0].y - q[q.len - 1].y) < 1e-6) horizontal += 1 else other += 1;
+        for (q) |pt| if (pt.x > 2 and pt.x < 38 and pt.y > 2 and pt.y < 38) try testing.expectApproxEqAbs(@as(f64, 1), pt.w, 1e-6);
+    }
+    try testing.expect(horizontal >= 19); // y = 20 +- 2k inside 0..40
+    try testing.expect(other > 10); // the second layer, at 60 degrees
+    // lighter (darkness 0.4): only the first layer
+    var light = try flatGray(gpa, 0.6, 40, 40);
+    defer light.deinit(gpa);
+    var g2 = try generate(gpa, &light, .{ .kind = .hatch, .pitch = 2, .fill = 0.875, .angle = 0, .hatch_layers = 3 });
+    defer g2.deinit(gpa);
+    try testing.expect(g2.pathCount() >= 19);
+    for (0..g2.pathCount()) |i| {
+        const q = g2.path(i);
+        try testing.expectApproxEqAbs(q[0].y, q[q.len - 1].y, 1e-6);
     }
 }
 

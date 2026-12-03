@@ -328,8 +328,25 @@ pub fn run(allocator: std.mem.Allocator, io_: Io) !void {
         try expect(isVisible(.angle) == k.usesAngle(), "angle shown for grids and lines");
         try expect(isVisible(.cx) == k.usesCenter(), "center shown for circles and spiral");
         try expect(isVisible(.wave_amp) == (k == .wavy), "wave settings for wavy lines");
+        try expect(isVisible(.hatch_layers) == (k == .hatch), "layers for crosshatch");
         var name: [32]u8 = undefined;
         shot(std.fmt.bufPrint(&name, "04_{s}", .{@tagName(k)}) catch "04");
+    }
+
+    // --- Crosshatch: layers and line width ---
+    {
+        try choose(control(.kind), 5);
+        try choose(control(.hatch_layers), 0); // 2 layers
+        const len2 = geom().stats().length;
+        try choose(control(.hatch_layers), 2); // 4 layers
+        try expect(app.patternParams().hatch_layers == 4 and geom().stats().length > len2, "more layers, more lines");
+        shot("04_hatch_4_layers");
+        try expect(app.patternParams().hatch_same_width, "same width by default");
+        try choose(control(.hatch_width), 1);
+        try expect(!app.patternParams().hatch_same_width, "width grows with the tone");
+        shot("04_hatch_tone_width");
+        try choose(control(.hatch_width), 0);
+        try choose(control(.hatch_layers), 1);
     }
 
     // --- Pattern settings ---
